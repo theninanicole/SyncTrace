@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchClassRoster } from '../../services/dashboardService';
 import { useTraceabilityResultsData } from './useTraceabilityResultsData';
 import { groupStatus } from './useGroupOverview';
-import { DOC_TYPES } from '../constants';
 
 function mapBackendStatus(status) {
   switch (status) {
@@ -30,6 +29,7 @@ export function useGroupTraceability(teamCode, showToast) {
   const {
     loading,
     rows,
+    activeDocTypes,
     aiIssues,
     analysisStatus,
     summary,
@@ -54,18 +54,18 @@ export function useGroupTraceability(teamCode, showToast) {
     let coveredCount = 0;
     let lastTraceability = null;
     rows.forEach((row) => {
-      coveredCount += DOC_TYPES.filter((dt) => (row.cells[dt] || []).length > 0).length;
-      DOC_TYPES.forEach((dt) => (row.cells[dt] || []).forEach((component) => {
+      coveredCount += activeDocTypes.filter((dt) => (row.cells[dt] || []).length > 0).length;
+      activeDocTypes.forEach((dt) => (row.cells[dt] || []).forEach((component) => {
         const updatedAt = component.mappingCreatedAt || component.createdAt;
         if (updatedAt && (!lastTraceability || new Date(updatedAt) > new Date(lastTraceability))) {
           lastTraceability = updatedAt;
         }
       }));
     });
-    const totalCells = rows.length * DOC_TYPES.length;
+    const totalCells = rows.length * activeDocTypes.length;
     const percent = totalCells > 0 ? Math.round((coveredCount / totalCells) * 100) : 0;
     return { coveredCount, totalCells, percent, lastTraceability };
-  }, [rows]);
+  }, [activeDocTypes, rows]);
 
   const reload = useCallback(() => refresh(), [refresh]);
 
@@ -73,6 +73,7 @@ export function useGroupTraceability(teamCode, showToast) {
     loading,
     section,
     rows,
+    activeDocTypes,
     ...derived,
     status: summary ? mapBackendStatus(summary.status) : groupStatus(derived.coveredCount, derived.totalCells),
     // The backend score is computed from the same clusters and findings shown in the matrix.

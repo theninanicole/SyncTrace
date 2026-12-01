@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getSmartGoals, getAllGoalComponents } from '../api';
 import { fetchClassRoster } from '../../services/dashboardService';
-import { DOC_TYPES, clusterCategoryStatus, groupGoalsIntoClusters } from '../constants';
+import {
+  DOC_TYPES,
+  clusterCategoryStatus,
+  groupGoalsIntoClusters,
+  resolveActiveDocTypes,
+} from '../constants';
 
 export function groupStatus(coveredCount, totalCells) {
   if (totalCells === 0 || coveredCount === 0) return 'critical';
@@ -59,21 +64,41 @@ export function useGroupOverview(showToast) {
         const teamCode = displayCodeByKey.get(key) || key;
         const clusters = groupGoalsIntoClusters(goalsByTeam.get(key) || []);
         let lastTraceability = null;
-        const perGoal = clusters.map((cluster, index) => {
+        const goalData = clusters.map((cluster, index) => {
           const docTypeStatus = clusterCategoryStatus(cluster, DOC_TYPES);
+          const cells = {};
+          DOC_TYPES.forEach((docType) => {
+            cells[docType] = docTypeStatus[docType] ? [{}] : [];
+          });
+          const components = [];
           [cluster.primary, ...cluster.children].forEach((member) => {
             (componentsByGoal[member.id] || componentsByGoal[String(member.id)] || []).forEach((c) => {
+              components.push(c);
               const updatedAt = c.mappingCreatedAt || c.createdAt;
               if (updatedAt && (!lastTraceability || new Date(updatedAt) > new Date(lastTraceability))) {
                 lastTraceability = updatedAt;
               }
             });
           });
-          const coveredCount = DOC_TYPES.filter((dt) => docTypeStatus[dt]).length;
-          return { goalId: cluster.id, index, description: cluster.primary.description, docTypeStatus, coveredCount };
+          return {
+            goalId: cluster.id,
+            index,
+            description: cluster.primary.description,
+            docTypeStatus,
+            cells,
+            components,
+          };
         });
-        const totalCells = perGoal.length * DOC_TYPES.length;
-        const coveredCount = perGoal.reduce((sum, g) => sum + g.coveredCount, 0);
+        const activeDocTypes = resolveActiveDocTypes(goalData);
+        const scoredGoals = goalData.map((goal) => ({
+          goalId: goal.goalId,
+          index: goal.index,
+          description: goal.description,
+          docTypeStatus: goal.docTypeStatus,
+          coveredCount: activeDocTypes.filter((docType) => goal.docTypeStatus[docType]).length,
+        }));
+        const totalCells = scoredGoals.length * activeDocTypes.length;
+        const coveredCount = scoredGoals.reduce((sum, g) => sum + g.coveredCount, 0);
         const percent = totalCells > 0 ? Math.round((coveredCount / totalCells) * 100) : 0;
 
         return {
@@ -84,7 +109,8 @@ export function useGroupOverview(showToast) {
           totalCells,
           status: groupStatus(coveredCount, totalCells),
           lastTraceability,
-          perGoal,
+          perGoal: scoredGoals,
+          activeDocTypes,
           readinessScore: percent,
           readinessStatus: null,
           findingCount: null,

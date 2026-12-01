@@ -8,7 +8,12 @@ import {
   getDiagnosticRecommendations,
   getLatestMappingActivity,
 } from '../api';
-import { DOC_TYPES, groupGoalsIntoClusters } from '../constants';
+import {
+  DOC_TYPES,
+  calculateTraceabilityMetrics,
+  groupGoalsIntoClusters,
+  resolveActiveDocTypes,
+} from '../constants';
 import { buildAiIssues } from '../utils/gapIssues';
 import { useMappingsChangedRefresh } from '../utils/mappingEvents';
 
@@ -96,7 +101,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     [analysisCurrent, aiRecommendations],
   );
 
-  const rows = useMemo(() => {
+  const baseRows = useMemo(() => {
     return groupGoalsIntoClusters(goals).map((cluster, clusterIndex) => {
       const memberGoalIds = [cluster.primary.id, ...cluster.children.map((child) => child.id)];
       const mappedById = new Map();
@@ -115,7 +120,6 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       currentFindings
         .filter((finding) => memberGoalIdSet.has(finding.goalId))
         .forEach((finding) => validationIssues.push(finding.description));
-      const coveredTypes = DOC_TYPES.filter((dt) => cells[dt].length > 0).length;
       return {
         goalId: cluster.id,
         memberGoalIds,
@@ -125,7 +129,6 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
         specificDescriptions: cluster.children.map((child) => child.description),
         teamCode: cluster.primary.teamCode || '',
         cells,
-        coveredTypes,
         aligned: validationIssues.length === 0,
         validationIssues,
         createdAt: cluster.primary.createdAt,
@@ -133,34 +136,21 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     });
   }, [currentFindings, componentsByGoal, goals]);
 
-  const metrics = useMemo(() => {
-    let missingCells = 0;
-    let unmappedGoals = 0;
-    let partialGoals = 0;
-    let fullyCoveredGoals = 0;
+  const activeDocTypes = useMemo(
+    () => resolveActiveDocTypes(baseRows),
+    [baseRows],
+  );
 
-    rows.forEach((r) => {
-      DOC_TYPES.forEach((dt) => {
-        if (!r.cells[dt] || r.cells[dt].length === 0) missingCells++;
-      });
+  const rows = useMemo(() => baseRows.map((row) => ({
+    ...row,
+    activeDocTypes,
+    coveredTypes: activeDocTypes.filter((docType) => row.cells[docType].length > 0).length,
+  })), [activeDocTypes, baseRows]);
 
-      if (r.coveredTypes === 0) unmappedGoals++;
-      else if (r.coveredTypes < DOC_TYPES.length) partialGoals++;
-      else fullyCoveredGoals++;
-    });
-
-    const alignmentPercent = rows.length === 0
-      ? 0
-      : Math.round((1 - (missingCells / (rows.length * DOC_TYPES.length))) * 100);
-
-    return {
-      alignmentPercent,
-      unmappedGoals,
-      partialGoals,
-      missingCells,
-      fullyCoveredGoals,
-    };
-  }, [rows]);
+  const metrics = useMemo(
+    () => calculateTraceabilityMetrics(rows, activeDocTypes),
+    [activeDocTypes, rows],
+  );
 
   const goalCodeById = useMemo(() => {
     const codeById = new Map();
@@ -180,6 +170,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     componentsByGoal,
     loading,
     rows,
+    activeDocTypes,
     metrics,
     aiFindings: currentFindings,
     aiRecommendations: currentRecommendations,

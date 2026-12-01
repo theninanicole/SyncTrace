@@ -21,9 +21,14 @@ function TraceabilityMatrix({
 }) {
   const [search, setSearch] = useState('');
 
+  const activeDocTypes = rows[0]?.activeDocTypes;
   const visibleDocColumns = useMemo(
-    () => DOC_COLUMNS.filter((col) => rows.some((row) => (row.cells[col.key] || []).length > 0)),
-    [rows],
+    () => DOC_COLUMNS.filter((col) => (
+      activeDocTypes
+        ? activeDocTypes.includes(col.key)
+        : rows.some((row) => (row.cells[col.key] || []).length > 0)
+    )),
+    [activeDocTypes, rows],
   );
 
   const filteredRows = useMemo(() => {
@@ -96,7 +101,9 @@ function TraceabilityMatrix({
 
           {filteredRows.map((row) => {
             const hasAnalysisRun = Boolean(analysisStatus?.lastAnalyzedAt);
-            const complete = hasAnalysisRun && visibleDocColumns.length > 0 && row.validationIssues?.length === 0;
+            const requiredDocTypes = row.activeDocTypes || visibleDocColumns.map((column) => column.key);
+            const complete = requiredDocTypes.length > 0
+              && requiredDocTypes.every((docType) => (row.cells[docType] || []).length > 0);
             const goalDetails = [
               row.description,
               ...(row.specificDescriptions?.length
@@ -154,13 +161,13 @@ function TraceabilityMatrix({
                 })}
 
                 <div className="trm-cell trm-cell--last trm-cell--status">
-                  {!hasAnalysisRun ? (
+                  {complete ? (
+                    <span className="trm-status-badge trm-status-badge--pass" title="All active document types are mapped for this goal.">
+                      <CircleCheck size={14} /> Passed
+                    </span>
+                  ) : !hasAnalysisRun ? (
                     <span className="trm-status-badge trm-status-badge--neutral" title="Run AI Analysis to verify continuity.">
                       <CircleDashed size={14} /> Not analyzed
-                    </span>
-                  ) : complete ? (
-                    <span className="trm-status-badge trm-status-badge--pass" title="All required components have downstream coverage.">
-                      <CircleCheck size={14} /> Passed
                     </span>
                   ) : (
                     <span

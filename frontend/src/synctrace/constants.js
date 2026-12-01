@@ -199,3 +199,45 @@ export function clusterCategoryStatus(cluster, docTypes) {
   return status;
 }
 
+/** Document types currently mapped to at least one goal in the team's matrix. */
+export function resolveActiveDocTypes(rows) {
+  const active = new Set();
+  rows.forEach((row) => {
+    DOC_TYPES.forEach((docType) => {
+      if ((row.cells?.[docType] || []).length > 0) active.add(docType);
+    });
+  });
+
+  return DOC_TYPES.filter((docType) => active.has(docType));
+}
+
+export function calculateTraceabilityMetrics(rows, activeDocTypes) {
+  let missingCells = 0;
+  let unmappedGoals = 0;
+  let partialGoals = 0;
+  let fullyCoveredGoals = 0;
+
+  rows.forEach((row) => {
+    const coveredTypes = activeDocTypes.filter(
+      (docType) => (row.cells[docType] || []).length > 0,
+    ).length;
+    missingCells += activeDocTypes.length - coveredTypes;
+
+    if (coveredTypes === 0) unmappedGoals++;
+    else if (coveredTypes < activeDocTypes.length) partialGoals++;
+    else fullyCoveredGoals++;
+  });
+
+  const totalCells = rows.length * activeDocTypes.length;
+  const alignmentPercent = totalCells > 0
+    ? Math.round(((totalCells - missingCells) / totalCells) * 100)
+    : 0;
+
+  return {
+    alignmentPercent,
+    unmappedGoals,
+    partialGoals,
+    missingCells,
+    fullyCoveredGoals,
+  };
+}

@@ -23,11 +23,13 @@ function readableIssueText(value) {
 
 /** Short inline diagnosis for a matrix row (shown under the goal). */
 export function buildRowDiagnosis(row) {
-  const missing = DOC_TYPES.filter((docType) => (row.cells[docType] || []).length === 0);
-  const mapped = DOC_TYPES.flatMap((dt) => row.cells[dt] || []);
+  const activeDocTypes = row.activeDocTypes || DOC_TYPES;
+  const missing = activeDocTypes.filter((docType) => (row.cells[docType] || []).length === 0);
+  const mapped = activeDocTypes.flatMap((dt) => row.cells[dt] || []);
 
   if (mapped.length === 0) {
-    return 'No artifacts mapped yet. Add SRS, SDD, SPMP, STD, and CODE links for this goal.';
+    const labels = activeDocTypes.map((docType) => (docType === 'IMPLEMENTATION' ? 'CODE' : docType));
+    return `No artifacts mapped yet. Add ${labels.join(', ')} link${labels.length === 1 ? '' : 's'} for this goal.`;
   }
 
   if (missing.length > 0) {
