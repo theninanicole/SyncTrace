@@ -72,13 +72,8 @@ export const studentTutorialSteps = [
     requireClick: true,
   },
   {
-    target: '.student-mapping__extract-goals',
-    content: 'Step 1: Extract SMART Goals pulls the general and specific objectives from your evaluated project proposal. These goals are what every other document traces back to. (This button appears in the Proposal → SRS stage once your team has an evaluated document.)',
-    placement: 'bottom',
-  },
-  {
-    target: '.student-mapping__extract-components',
-    content: 'Step 2: Extract Components pulls the individual components (use cases, class diagrams, test cases, and so on) out of your evaluated SRS, SDD, STD, and SPMP so you can map them. Only the documents for the selected stage are listed, e.g. SRS → SDD shows just your SRS and SDD.',
+    target: '.student-mapping__extract',
+    content: 'Extract pulls content out of your evaluated documents. In the Proposal → SRS stage it opens a menu: choose SMART Goals to pull the general and specific objectives from your project proposal (every other document traces back to these), or Components to pull use cases, class diagrams, test cases and so on from your SRS, SDD, STD and SPMP. In later stages it extracts components for just that stage\'s documents. (Shown once your team has an evaluated document.)',
     placement: 'bottom',
   },
   {

@@ -132,10 +132,6 @@
   font-size: 0.8rem;
 }
 
-.vm-stage__teams {
-  font-size: 0.78rem;
-}
-
 .vm-team-card__title {
   margin: 0;
   font-size: 1.02rem;
@@ -181,43 +177,20 @@
   color: var(--text-muted);
 }
 
-.vm-stages {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.vm-stage-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.5rem;
-}
-
-.vm-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  background: var(--bg-surface);
-}
-
-.vm-stage__label {
-  font-size: 0.78rem;
-  font-weight: 700;
+.vm-row--part td {
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
 }
 
-.vm-stage__value {
-  font-size: 1.05rem;
-  font-weight: 800;
-  color: var(--text-main);
-  font-variant-numeric: tabular-nums;
+.vm-part-label {
+  padding-left: 2.25rem;
 }
 
-.vm-stage .status-chip {
-  align-self: flex-start;
+.vm-current-note {
+  margin: 0;
+  font-size: 0.76rem;
 }
 
 .vm-form {

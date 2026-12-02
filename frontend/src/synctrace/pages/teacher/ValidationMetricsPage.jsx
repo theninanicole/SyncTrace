@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import PanelHeader from '../../../components/common/PanelHeader';
 import InfoHint from '../../../components/common/InfoHint';
@@ -12,20 +12,10 @@ import {
   getValidationSessions,
   getValidationSummary,
 } from '../../api';
-import { mappingStageLabel } from '../../constants';
 import TeamSelect from '../../components/common/TeamSelect';
 import './TraceabilityMappingPage.css';
 import './OverviewPage.css';
 import './ValidationMetricsPage.css';
-
-// M4 stage codes → mapping stage keys, for the stage labels used everywhere else.
-const STAGE_KEYS = {
-  proposal_srs: 'PROPOSAL_SRS',
-  srs_sdd: 'SRS_SDD',
-  srs_std: 'SRS_STD',
-  srs_spmp: 'SRS_SPMP',
-  sdd_impl: 'SDD_IMPLEMENTATION',
-};
 
 const EXPORT_FORMATS = [
   { key: 'zip', label: 'CSV (zip)' },
@@ -38,16 +28,18 @@ const PERIODS = [
   { key: 'range', label: 'Date range' },
 ];
 
-const METRIC_HINTS = {
-  M1: 'Server time from the extract request until the draft goals are ready, including the Drive download, AI call and retries.',
-  M2: 'Server time to read an IEEE Docs Evaluator report and save its components.',
-  M3: 'Server time per repository, from the ingest request until its status is saved, including every GitHub call.',
-  M4: 'Active time per stage session (tab visible, no gap over 2 minutes), from opening the stage to Save Mapping.',
-  M5: 'Accepted + edited ÷ (accepted + edited + rejected). Pending and system-rejected suggestions are shown but not in the rate.',
-  M6: 'Gap detection + recommendations of one "Run analysis", from the first step’s start to the last step’s end.',
-  M7: 'Detected gaps that received both a diagnostic explanation and a recommendation (blank text does not count).',
-  M8: 'Server time to build and render the audit report, per export format.',
+// The measurable SMART Goal targets (REQ-408).
+const TARGET_HINTS = {
+  T1: 'Server time of each SMART Goal extraction, component extraction (per document) and repository ingestion (per repository). Each run must succeed within 30 s.',
+  T2: 'Covered cells ÷ (goal rows × stages started) in the saved traceability matrix, as it is now. A stage counts once any goal maps a component to it, the same rule as the Results page.',
+  T3: 'Accepted + edited ÷ (accepted + edited + rejected) AI-suggested links. Pending and stale suggestions are not in the rate.',
+  T4: 'Confirmed ÷ (confirmed + dismissed) gaps, by teachers or students. Each gap counts once by its latest decision; decisions carry forward to re-runs. Unreviewed gaps are not counted.',
+  T5: 'Detected gaps that received both a diagnostic explanation and a recommendation, over every analysis run that found a gap.',
+  T6: 'One teacher session on a team’s Traceability Results, until they leave, switch team, export, or stop interacting for 30 minutes (idle time is not counted).',
+  T7: 'Server time to build and render the audit report, per export format.',
 };
+
+const PART_LABELS = { M1: 'Goal extraction', M2: 'Component extraction', M3: 'Repository ingestion' };
 
 function formatDuration(ms) {
   if (ms === null || ms === undefined) return '—';
@@ -58,11 +50,11 @@ function formatDuration(ms) {
   return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
 }
 
-function formatTarget(metric) {
-  if (metric.targetUnit === '%') return `${metric.metric === 'M7' ? '' : '≥ '}${metric.target}%`;
-  if (metric.target >= 60_000 && metric.target % 60_000 === 0) return `≤ ${metric.target / 60_000} min`;
-  if (metric.target % 1_000 === 0) return `≤ ${metric.target / 1_000} s`;
-  return `≤ ${formatDuration(metric.target)}`;
+function formatTarget(target) {
+  if (target.targetUnit === '%') return `${target.target >= 100 ? '' : '≥ '}${target.target}%`;
+  if (target.target >= 60_000 && target.target % 60_000 === 0) return `≤ ${target.target / 60_000} min`;
+  if (target.target % 1_000 === 0) return `≤ ${target.target / 1_000} s`;
+  return `≤ ${formatDuration(target.target)}`;
 }
 
 function formatPct(value) {
@@ -75,47 +67,127 @@ function ResultBadge({ met }) {
   return <span className="status-chip vm-chip--none">No data</span>;
 }
 
-function metricRow(metric) {
-  switch (metric.metric) {
-    case 'M5':
-      return {
-        count: metric.count,
-        median: '—',
-        max: '—',
-        pct: formatPct(metric.acceptanceRate),
-        detail: `${metric.accepted} accepted · ${metric.edited} edited · ${metric.rejected} rejected · ${metric.pending} pending`
-          + (metric.systemRejected ? ` · ${metric.systemRejected} stale` : ''),
-      };
-    case 'M7':
-      return {
-        count: metric.count,
-        median: '—',
-        max: '—',
-        pct: formatPct(metric.coveragePct),
-        detail: metric.gapsCounted ? `${metric.gapsWithBoth} of ${metric.gapsCounted} gaps explained` : 'No gaps detected yet',
-      };
-    case 'M4':
-      return {
-        count: metric.count,
-        median: formatDuration(metric.medianMs),
-        max: formatDuration(metric.maxMs),
-        pct: formatPct(metric.pctWithinTarget),
-        detail: `Active time · median wall-clock ${formatDuration(metric.medianWallClockMs)}`
-          + (metric.openSessions ? ` · ${metric.openSessions} not finalized` : ''),
-      };
-    default: {
-      const problems = [];
-      if (metric.failed) problems.push(`${metric.failed} failed`);
-      if (metric.timedOut) problems.push(`${metric.timedOut} timed out`);
-      return {
-        count: metric.count,
-        median: formatDuration(metric.medianMs),
-        max: formatDuration(metric.maxMs),
-        pct: formatPct(metric.pctWithinTarget),
-        detail: problems.join(' · '),
-      };
-    }
+const isTimed = (target) => target.targetUnit === 'ms';
+
+function targetDetail(target) {
+  const d = target.details || {};
+  switch (target.code) {
+    case 'T1':
+    case 'T7':
+      return target.failed ? `${target.failed} failed` : '';
+    case 'T2':
+      return d.totalCells
+        ? `${d.coveredCells} of ${d.totalCells} cells · ${d.activeStages} stages started · ${d.fullyCoveredGoals} full · ${d.partialGoals} partial · ${d.unmappedGoals} unmapped`
+        : 'No saved matrix yet';
+    case 'T3':
+      return `${d.accepted} accepted · ${d.edited} edited · ${d.rejected} rejected · ${d.pending} pending`;
+    case 'T4':
+      return `${d.confirmed} confirmed · ${d.dismissed} dismissed · ${d.unreviewed} unreviewed`;
+    case 'T5':
+      return d.gapsDetected
+        ? `${d.gapsWithBoth} of ${d.gapsDetected} gaps explained · latest run ${formatPct(d.latestRunPct)}`
+        : 'No gaps detected yet';
+    case 'T6':
+      return d.inProgress ? `${d.inProgress} in progress` : '';
+    default:
+      return '';
   }
+}
+
+/** Per target: how many teams met it, out of the teams with data for it. */
+function teamsMetByTarget(teams) {
+  const tally = {};
+  teams.forEach((team) => team.targets.forEach((target) => {
+    if (target.targetMet === null || target.targetMet === undefined) return;
+    tally[target.code] = tally[target.code] || { met: 0, measured: 0 };
+    tally[target.code].measured += 1;
+    if (target.targetMet) tally[target.code].met += 1;
+  }));
+  return tally;
+}
+
+function formatTeamsMet(tally) {
+  return tally ? `${tally.met} of ${tally.measured}` : '—';
+}
+
+function TargetRow({ target, overview, teamsMet, part = false }) {
+  const timed = isTimed(target);
+  const detail = part ? '' : targetDetail(target);
+  return (
+    <tr className={part ? 'vm-row--part' : undefined}>
+      <td>
+        {part ? (
+          <span className="vm-part-label">{PART_LABELS[target.code] || target.label}</span>
+        ) : (
+          <>
+            <span className="vm-metric-code">{target.code}</span> {target.label}
+            <InfoHint text={TARGET_HINTS[target.code]} />
+            {detail && <div className="vm-detail">{detail}</div>}
+          </>
+        )}
+      </td>
+      <td>{formatTarget(target)}</td>
+      <td className="vm-num">{timed ? formatDuration(target.latestMs) : formatPct(target.valuePct)}</td>
+      <td className="vm-num">{timed ? formatDuration(target.averageMs) : '—'}</td>
+      <td className="vm-num">{timed ? formatDuration(target.maxMs) : '—'}</td>
+      <td className="vm-num">{timed ? (target.overLimit ?? 0) : '—'}</td>
+      {overview && <td className="vm-num">{part ? '' : formatTeamsMet(teamsMet[target.code])}</td>}
+      <td><ResultBadge met={target.targetMet} /></td>
+    </tr>
+  );
+}
+
+/** @param teamsMet when set, the card is the all-teams overview and shows a "Teams met" column */
+function TeamCard({ team, teamsMet = null, teamCount = 0 }) {
+  const overview = teamsMet !== null;
+  const met = team.targets.filter((t) => t.targetMet === true).length;
+  const measured = team.targets.filter((t) => t.targetMet !== null && t.targetMet !== undefined).length;
+
+  return (
+    <section className={`card vm-team-card${overview ? ' vm-team-card--overview' : ''}`}>
+      <header className="vm-team-card__header">
+        <div>
+          <h3 className="vm-team-card__title">{overview ? 'All teams overview' : `Team ${team.teamId}`}</h3>
+          {overview && (
+            <p className="tm-muted vm-overview-note">
+              {teamCount} team{teamCount === 1 ? '' : 's'} · every run and decision pooled together, so averages and rates are over all teams.
+            </p>
+          )}
+        </div>
+        <span className="tm-badge">{measured === 0 ? 'No data yet' : `${met} of ${measured} measured targets met`}</span>
+      </header>
+
+      <div className="vm-table-wrap">
+        <table className="app-table vm-table">
+          <thead>
+            <tr>
+              <th>Target</th>
+              <th>Goal</th>
+              <th className="vm-num">Current</th>
+              <th className="vm-num">Average</th>
+              <th className="vm-num">Max</th>
+              <th className="vm-num">Over limit</th>
+              {overview && <th className="vm-num">Teams met</th>}
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            {team.targets.map((target) => (
+              <Fragment key={target.code}>
+                <TargetRow target={target} overview={overview} teamsMet={teamsMet || {}} />
+                {(target.breakdown || []).filter((part) => part.count > 0).map((part) => (
+                  <TargetRow key={`${target.code}-${part.code}`} target={part} overview={overview} teamsMet={{}} part />
+                ))}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="tm-muted vm-current-note">
+        Current is the latest run or session for time targets, and the rate for percentage targets.
+      </p>
+    </section>
+  );
 }
 
 function toIsoStart(date) {
@@ -134,107 +206,6 @@ function sessionLabel(session) {
   const end = new Date(session.endsAt);
   const time = (d) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return `${session.name} (${start.toLocaleDateString()} ${time(start)}–${time(end)})`;
-}
-
-const isMeasured = (metric) => metric?.targetMet !== null && metric?.targetMet !== undefined;
-
-/** Per metric (and per M4 stage): how many teams met it, out of the teams with data for it. */
-function teamsMetByMetric(teams) {
-  const tally = {};
-  const add = (key, metric) => {
-    if (!isMeasured(metric)) return;
-    tally[key] = tally[key] || { met: 0, measured: 0 };
-    tally[key].measured += 1;
-    if (metric.targetMet) tally[key].met += 1;
-  };
-  teams.forEach((team) => {
-    team.metrics.forEach((metric) => add(metric.metric, metric));
-    team.m4Stages.forEach((stage) => add(`M4:${stage.stage}`, stage));
-  });
-  return tally;
-}
-
-function formatTeamsMet(tally) {
-  return tally ? `${tally.met} of ${tally.measured}` : '—';
-}
-
-/** @param teamsMet when set, the card is the all-teams overview and shows a "Teams met" column */
-function TeamCard({ team, teamsMet = null, teamCount = 0 }) {
-  const overview = teamsMet !== null;
-  const met = team.metrics.filter((m) => m.targetMet === true).length;
-  const measured = team.metrics.filter(isMeasured).length;
-
-  return (
-    <section className={`card vm-team-card${overview ? ' vm-team-card--overview' : ''}`}>
-      <header className="vm-team-card__header">
-        <div>
-          <h3 className="vm-team-card__title">{overview ? 'All teams overview' : `Team ${team.teamId}`}</h3>
-          {overview && (
-            <p className="tm-muted vm-overview-note">
-              {teamCount} team{teamCount === 1 ? '' : 's'} · every run pooled together, so medians and rates are over all teams&apos; runs.
-            </p>
-          )}
-        </div>
-        <span className="tm-badge">{measured === 0 ? 'No data yet' : `${met} of ${measured} measured targets met`}</span>
-      </header>
-
-      <div className="vm-table-wrap">
-        <table className="app-table vm-table">
-          <thead>
-            <tr>
-              <th>Metric</th>
-              <th>Target</th>
-              <th className="vm-num">Count</th>
-              <th className="vm-num">Median</th>
-              <th className="vm-num">Max</th>
-              <th className="vm-num">% within target</th>
-              {overview && <th className="vm-num">Teams met</th>}
-              <th>Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            {team.metrics.map((metric) => {
-              const row = metricRow(metric);
-              return (
-                <tr key={metric.metric}>
-                  <td>
-                    <span className="vm-metric-code">{metric.metric}</span> {metric.label}
-                    <InfoHint text={METRIC_HINTS[metric.metric]} />
-                    {row.detail && <div className="vm-detail">{row.detail}</div>}
-                  </td>
-                  <td>{formatTarget(metric)}</td>
-                  <td className="vm-num">{row.count}</td>
-                  <td className="vm-num">{row.median}</td>
-                  <td className="vm-num">{row.max}</td>
-                  <td className="vm-num">{row.pct}</td>
-                  {overview && <td className="vm-num">{formatTeamsMet(teamsMet[metric.metric])}</td>}
-                  <td><ResultBadge met={metric.targetMet} /></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="vm-stages">
-        <span className="tm-field-label">M4 by stage (active time)</span>
-        <div className="vm-stage-list">
-          {team.m4Stages.map((stage) => (
-            <div key={stage.stage} className="vm-stage">
-              <span className="vm-stage__label">{mappingStageLabel(STAGE_KEYS[stage.stage])}</span>
-              <span className="vm-stage__value">
-                {stage.count === 0 ? (stage.openSessions ? 'In progress' : '—') : formatDuration(stage.medianMs)}
-              </span>
-              {overview && (
-                <span className="tm-muted vm-stage__teams">{formatTeamsMet(teamsMet[`M4:${stage.stage}`])} teams</span>
-              )}
-              <ResultBadge met={stage.targetMet} />
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
 }
 
 function NewSessionModal({ isOpen, onClose, onCreate, selectedTeams }) {
@@ -409,7 +380,7 @@ function ValidationMetricsPage() {
   }
 
   const teamSummaries = useMemo(() => summary?.teams || [], [summary]);
-  const teamsMet = useMemo(() => teamsMetByMetric(teamSummaries), [teamSummaries]);
+  const teamsMet = useMemo(() => teamsMetByTarget(teamSummaries), [teamSummaries]);
   const showOverview = selectedTeams.length === 0 && summary?.overall && teamSummaries.length > 0;
   const exportLabel = selectedTeams.length === 1 ? `team ${selectedTeams[0]}` : (selectedTeams.length ? `${selectedTeams.length} teams` : 'all teams');
 
@@ -419,7 +390,7 @@ function ValidationMetricsPage() {
 
       <PanelHeader
         title="Metrics"
-        subtitle="Recorded automatically for every team."
+        subtitle="The measurable SMART Goal targets, recorded automatically for every team."
         actions={(
           <div className="vm-actions">
             <button type="button" className="btn btn--ghost" onClick={loadSummary} disabled={loading}>
@@ -503,8 +474,8 @@ function ValidationMetricsPage() {
         <div className="empty-state">Choose a validation session, or create one for the time window you ran.</div>
       ) : teamSummaries.length === 0 ? (
         <div className="empty-state">
-          No validation data recorded for this period yet. Metrics appear as teams extract goals, map stages,
-          run analysis and export reports.
+          No data recorded for this period yet. Targets fill in as teams extract goals and components, review AI
+          suggestions and findings, and as teachers review results and export reports.
         </div>
       ) : (
         <div className="vm-team-list">

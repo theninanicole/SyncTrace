@@ -33,6 +33,17 @@ public class ContinuityFinding {
 
     private LocalDateTime detectedAt;
 
+    /** The analysis run that produced this finding (REQ-309: decisions record their run). */
+    @Column(name = "analysis_run_id", length = 64)
+    private String analysisRunId;
+
+    /**
+     * Review state of this gap (its one shared decision), attached when findings are
+     * served. Not stored here: decisions live in continuity_finding_reviews and survive re-runs.
+     */
+    @Transient
+    private Object review;
+
     public enum Severity {
         LOW, MEDIUM, HIGH, CRITICAL
     }

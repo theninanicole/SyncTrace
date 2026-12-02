@@ -31,6 +31,13 @@ public class ValidationRecorder {
     private final CoverageService coverageService;
     private final ValidationSummaryService summaryService;
     private final Clock clock;
+    // Teacher review sessions (T6); optional so the recorder still works without them in tests.
+    private ReviewSessionService reviewSessionService;
+
+    @Autowired(required = false)
+    void setReviewSessionService(ReviewSessionService reviewSessionService) {
+        this.reviewSessionService = reviewSessionService;
+    }
 
     @Autowired
     public ValidationRecorder(ValidationEventRepository eventRepository, StageSessionService stageSessionService,
@@ -108,6 +115,20 @@ public class ValidationRecorder {
             stageSessionService.finalizeStage(teamId.trim(), stageCode, userId, at);
             summaryService.refreshTeam(teamId);
         });
+    }
+
+    /** T6: the teacher's Traceability Results page for a team is open; {@code idleMs} since the last interaction. */
+    public void reviewHeartbeat(String teamId, String teacherId, long idleMs) {
+        if (reviewSessionService == null || teamId == null || teacherId == null) return;
+        Instant at = now();
+        submit("review heartbeat", () -> reviewSessionService.heartbeat(teamId.trim(), teacherId, idleMs, at));
+    }
+
+    /** T6: the teacher left the page, switched team, exported, or went idle. */
+    public void reviewEnded(String teamId, String teacherId, String reason, long idleMs) {
+        if (reviewSessionService == null || teamId == null || teacherId == null) return;
+        Instant at = now();
+        submit("review end", () -> reviewSessionService.end(teamId.trim(), teacherId, reason, idleMs, at));
     }
 
     /** M5 data changed through the existing suggestion code; refresh the stored summary. */

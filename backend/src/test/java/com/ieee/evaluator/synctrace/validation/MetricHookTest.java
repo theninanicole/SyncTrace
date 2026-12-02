@@ -39,7 +39,7 @@ class MetricHookTest {
 
     @Test
     void exportRecordsAnM8EventWithItsFormat() throws Exception {
-        when(auditExportService.exportAuditReport("TEAM-A", "pdf")).thenReturn(new byte[1234]);
+        when(auditExportService.exportAuditReport(eq("TEAM-A"), eq("pdf"), anyBoolean())).thenReturn(new byte[1234]);
 
         ResponseEntity<?> response = controller.exportAuditReport("TEAM-A", "PDF");
 
@@ -57,7 +57,7 @@ class MetricHookTest {
     @Test
     void aFailingRecorderLeavesTheResponseUnchanged() throws Exception {
         byte[] report = {1, 2, 3};
-        when(auditExportService.exportAuditReport("TEAM-A", "csv")).thenReturn(report);
+        when(auditExportService.exportAuditReport(eq("TEAM-A"), eq("csv"), anyBoolean())).thenReturn(report);
         doThrow(new RuntimeException("metrics DB down")).when(recorder).recordEvent(any());
 
         ResponseEntity<?> response = controller.exportAuditReport("TEAM-A", "csv");
@@ -68,7 +68,7 @@ class MetricHookTest {
 
     @Test
     void aFailedExportIsRecordedAndStillReturns500() throws Exception {
-        when(auditExportService.exportAuditReport("TEAM-A", "json")).thenThrow(new RuntimeException("render failed"));
+        when(auditExportService.exportAuditReport(eq("TEAM-A"), eq("json"), anyBoolean())).thenThrow(new RuntimeException("render failed"));
 
         ResponseEntity<?> response = controller.exportAuditReport("TEAM-A", "json");
 
@@ -80,7 +80,7 @@ class MetricHookTest {
 
     @Test
     void anUnsupportedFormatIsABadRequestNotARun() throws Exception {
-        when(auditExportService.exportAuditReport("TEAM-A", "doc"))
+        when(auditExportService.exportAuditReport(eq("TEAM-A"), eq("doc"), anyBoolean()))
             .thenThrow(new IllegalArgumentException("Unsupported format: doc"));
 
         ResponseEntity<?> response = controller.exportAuditReport("TEAM-A", "doc");

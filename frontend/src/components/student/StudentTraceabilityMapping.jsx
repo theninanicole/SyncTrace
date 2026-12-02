@@ -3,6 +3,7 @@ import AddComponentDialog from '../../synctrace/components/teacher/mapping/AddCo
 import ComponentDetailModal from '../../synctrace/components/teacher/ComponentDetailModal';
 import ExtractComponentsDialog from '../../synctrace/components/teacher/mapping/ExtractComponentsDialog';
 import ExtractSmartGoalsDialog from '../../synctrace/components/teacher/mapping/ExtractSmartGoalsDialog';
+import ExtractMenuButton from '../../synctrace/components/teacher/mapping/ExtractMenuButton';
 import MappingStageSelector from '../../synctrace/components/teacher/mapping/MappingStageSelector';
 import MappingStatusBadge from '../../synctrace/components/teacher/mapping/MappingStatusBadge';
 import MappingWorkspace from '../../synctrace/components/teacher/mapping/MappingWorkspace';
@@ -26,26 +27,22 @@ function StudentTraceabilityMapping({ teamCode, showToast, hasEvaluatedDocument 
     <section className="card student-traceability-card">
       <div className="student-section-heading student-section-heading--mapping">
         <div className="stm-context-row student-stm-context-row">
-          <MappingStageSelector stages={tm.stages} selectedStage={tm.selectedStage} onChange={tm.setSelectedStage} />
+          <MappingStageSelector stages={tm.stages} selectedStage={tm.selectedStage} onChange={tm.setSelectedStage} locks={tm.stageLocks} disableLocked />
           <MappingStatusBadge status={tm.stageStatus} />
         </div>
         <div className="student-header-actions">
           {hasEvaluatedDocument && (
-            <>
-              {isProposalStage && (
-                <button className="btn btn--soft student-mapping__extract-goals" type="button" onClick={() => setIsExtractGoalsOpen(true)}>
-                  Extract SMART Goals
-                </button>
-              )}
-              <button className="btn btn--soft student-mapping__extract-components" type="button" onClick={() => setIsExtractComponentsOpen(true)}>
-                Extract Components
-              </button>
-            </>
+            <ExtractMenuButton
+              className="btn btn--soft student-mapping__extract"
+              showGoals={isProposalStage}
+              onExtractGoals={() => setIsExtractGoalsOpen(true)}
+              onExtractComponents={() => setIsExtractComponentsOpen(true)}
+            />
           )}
           <button className="btn btn--primary student-mapping__save" type="button" onClick={tm.saveMapping} disabled={isBusy || !teamCode}>
             {tm.saveState === 'saving' ? 'Saving mapping...' : tm.saveState === 'verifying' ? 'Verifying...' : 'Save Mapping'}
           </button>
-          <button className="btn btn--soft" type="button" disabled={isBusy || !teamCode || tm.sourceItems.length === 0 || tm.targetItems.length === 0} onClick={() => { setSuggestionsOpen(true); suggestionState.generate().catch(() => {}); }}>
+          <button className="btn btn--soft" type="button" disabled={isBusy || !teamCode || tm.stageLock.locked || tm.sourceItems.length === 0 || tm.targetItems.length === 0} onClick={() => { setSuggestionsOpen(true); suggestionState.generate().catch(() => {}); }}>
             Suggest Mappings
           </button>
         </div>
@@ -56,6 +53,13 @@ function StudentTraceabilityMapping({ teamCode, showToast, hasEvaluatedDocument 
         <div className="student-traceability-locked">
           <h3 className="student-empty__title">No team connected</h3>
                   </div>
+      ) : tm.stageLock.locked ? (
+        <div className="student-traceability-locked">
+          <h3 className="student-empty__title">{tm.stage.label} isn’t available yet</h3>
+          <ul className="student-stage-lock__reasons">
+            {tm.stageLock.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+        </div>
       ) : (
         <MappingWorkspace
           tm={tm}

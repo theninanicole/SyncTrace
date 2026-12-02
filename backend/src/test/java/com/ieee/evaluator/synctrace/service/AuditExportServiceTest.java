@@ -229,6 +229,40 @@ class AuditExportServiceTest {
     }
 
     /** G1 (GENERAL + one SPECIFIC) with UC-01 and AD-01 in SRS; G2 with CL-01 in SDD. */
+    @Test
+    void theMeasurableTargetsSectionIsAddedOnlyWhenRequested() throws Exception {
+        stubTwoGoalTeam(true, "SMART Goal is missing required SRS ACTIVITY component.");
+        com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsService targets =
+            org.mockito.Mockito.mock(com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsService.class);
+        com.ieee.evaluator.synctrace.validation.service.TargetSummary precision =
+            new com.ieee.evaluator.synctrace.validation.service.TargetSummary();
+        precision.setCode("T4");
+        precision.setLabel("Gap-detection precision");
+        precision.setTarget(85.0);
+        precision.setTargetUnit("%");
+        precision.setValuePct(80.0);
+        precision.setCount(5);
+        precision.setTargetMet(false);
+        precision.detail("confirmed", 4).detail("dismissed", 1).detail("unreviewed", 2);
+        when(targets.forTeam(TEAM)).thenReturn(
+            new com.ieee.evaluator.synctrace.validation.service.TeamTargets(TEAM, List.of(precision)));
+        service.setMeasurableTargetsService(targets);
+
+        String withTargets = new String(service.exportAuditReport(TEAM, "csv", true), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(withTargets.contains("Measurable Targets"));
+        assertTrue(withTargets.contains("T4,Gap-detection precision,>= 85%,80%,\"4 confirmed, 1 dismissed; 2 unreviewed\",Not met"),
+            withTargets);
+
+        JsonNode json = objectMapper.readTree(service.exportAuditReport(TEAM, "json", true));
+        assertEquals(80.0, json.get("measurableTargets").get(0).get("valuePct").asDouble());
+        assertTrue(service.exportAuditReport(TEAM, "pdf", true).length > 0);
+
+        // Student exports (and the two-argument call) leave the section out.
+        assertFalse(new String(service.exportAuditReport(TEAM, "csv", false), java.nio.charset.StandardCharsets.UTF_8)
+            .contains("Measurable Targets"));
+        assertFalse(objectMapper.readTree(service.exportAuditReport(TEAM, "json")).has("measurableTargets"));
+    }
+
     private void stubTwoGoalTeam(boolean analyzed, String findingDescription) {
         SmartGoal login = goal(1L, "Build the login module", SmartGoal.GoalKind.GENERAL, null);
         SmartGoal validate = goal(2L, "Validate credentials", SmartGoal.GoalKind.SPECIFIC, 1L);

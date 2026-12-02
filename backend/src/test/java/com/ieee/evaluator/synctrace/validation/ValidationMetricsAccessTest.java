@@ -30,6 +30,7 @@ class ValidationMetricsAccessTest {
     private ValidationExportService exportService;
     private ValidationSessionRepository sessionRepository;
     private ValidationRecorder recorder;
+    private MeasurableTargetsService targetsService;
     private MockMvc mvc;
 
     @BeforeEach
@@ -38,6 +39,9 @@ class ValidationMetricsAccessTest {
         exportService = mock(ValidationExportService.class);
         sessionRepository = mock(ValidationSessionRepository.class);
         recorder = mock(ValidationRecorder.class);
+        targetsService = mock(MeasurableTargetsService.class);
+        when(targetsService.summarize(any(ValidationFilter.class)))
+            .thenReturn(new MeasurableTargetsService.Result(List.of(), new TeamTargets("All teams", List.of())));
         when(summaryService.summarize(any(ValidationFilter.class))).thenReturn(List.of());
         when(exportService.exportZip(any())).thenReturn(new byte[] {80, 75});
         when(exportService.exportExcel(any())).thenReturn(new byte[] {80, 75});
@@ -45,7 +49,7 @@ class ValidationMetricsAccessTest {
 
         ValidationMetricsController controller = new ValidationMetricsController(new SyncTraceAccessGuard(),
             summaryService, exportService, sessionRepository, recorder, ValidationProperties.defaults(),
-            mock(SubmissionSyncService.class));
+            mock(SubmissionSyncService.class), targetsService);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -76,10 +80,16 @@ class ValidationMetricsAccessTest {
                 .content("{\"name\":\"x\",\"startsAt\":\"2026-11-25T01:00:00Z\",\"endsAt\":\"2026-11-25T03:00:00Z\"}"))
             .andExpect(status().isForbidden());
         mvc.perform(delete(base + "/sessions/1")).andExpect(status().isForbidden());
+        // REQ-407: review sessions are teacher-only.
+        mvc.perform(post(base + "/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"teamCode\":\"TEAM-S\",\"event\":\"beat\",\"idleMs\":0}"))
+            .andExpect(status().isForbidden());
 
         verify(exportService, never()).exportZip(any());
         verify(exportService, never()).exportExcel(any());
         verify(summaryService, never()).summarize(any(ValidationFilter.class));
+        verify(targetsService, never()).summarize(any(ValidationFilter.class));
+        verify(recorder, never()).reviewHeartbeat(any(), any(), anyLong());
         verify(sessionRepository, never()).save(any());
         verify(sessionRepository, never()).deleteById(any());
     }
@@ -106,6 +116,21 @@ class ValidationMetricsAccessTest {
                 .content("{\"teamCode\":\"SOMEONE-ELSE\",\"stage\":\"SRS_SDD\",\"state\":\"visible\"}"))
             .andExpect(status().isNoContent());
         verify(recorder).heartbeat("TEAM-S", "srs_sdd", true);
+    }
+
+    @Test
+    void aTeacherReviewHeartbeatAndEndReachTheRecorder() throws Exception {
+        signIn("TEACHER", null);
+        mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"teamCode\":\"TEAM-A\",\"event\":\"beat\",\"idleMs\":4000}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.idleCutoffMs").value(1800000));
+        verify(recorder).reviewHeartbeat("TEAM-A", "uuid-TEACHER", 4000L);
+
+        mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"teamCode\":\"TEAM-A\",\"event\":\"end\",\"reason\":\"export\"}"))
+            .andExpect(status().isOk());
+        verify(recorder).reviewEnded("TEAM-A", "uuid-TEACHER", "export", 0L);
     }
 
     @Test

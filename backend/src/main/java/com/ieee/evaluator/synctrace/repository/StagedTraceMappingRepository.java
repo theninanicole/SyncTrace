@@ -17,13 +17,16 @@ public interface StagedTraceMappingRepository extends JpaRepository<StagedTraceM
 
     long countBySourceIdInAndStageNot(List<Long> componentIds, String excludedStage);
 
-    /** Component ids appear as targets in every stage and as sources in every stage but PROPOSAL_SRS. */
+    /** Component ids appear as targets in every stage, and as sources only where the source isn't a goal. */
     @Modifying
     @Query("DELETE FROM StagedTraceMapping m WHERE m.targetId = :componentId "
-        + "OR (m.sourceId = :componentId AND m.stage <> 'PROPOSAL_SRS')")
+        + "OR (m.sourceId = :componentId AND m.stage <> 'PROPOSAL_SRS' "
+        + "AND (m.sourceKind IS NULL OR m.sourceKind <> 'GOAL'))")
     void deleteComponentReferences(@Param("componentId") Long componentId);
 
+    /** A goal is the source in PROPOSAL_SRS and in the goal-mapped stages (sourceKind GOAL). */
     @Modifying
-    @Query("DELETE FROM StagedTraceMapping m WHERE m.stage = 'PROPOSAL_SRS' AND m.sourceId = :goalId")
+    @Query("DELETE FROM StagedTraceMapping m WHERE m.sourceId = :goalId "
+        + "AND (m.stage = 'PROPOSAL_SRS' OR m.sourceKind = 'GOAL')")
     void deleteGoalReferences(@Param("goalId") Long goalId);
 }

@@ -26,6 +26,7 @@ import {
   formatArtifactKind,
   groupGoalsIntoClusters,
   componentLabel,
+  DOC_TYPE_LABELS,
 } from '../constants';
 
 /**
@@ -147,6 +148,10 @@ export function useStagedTraceability(showToast, teamCode) {
   const [mappings, setMappings] = useState([]);
   const [mappingsLoaded, setMappingsLoaded] = useState(false);
 
+  // Document types this team has an evaluated submission for (SRS, SDD, …). The SRS → target
+  // stages unlock only once the target document has been evaluated. null = still loading.
+  const [evaluatedDocTypes, setEvaluatedDocTypes] = useState(null);
+
   const [saveState, setSaveState] = useState('idle'); // idle | saving | verifying
   const [verification, setVerification] = useState({ status: 'idle', message: null, verifiedAt: null });
   const [lastError, setLastError] = useState(null);
@@ -264,12 +269,90 @@ export function useStagedTraceability(showToast, teamCode) {
 
   const stage = useMemo(() => STAGES.find((s) => s.key === selectedStage) || STAGES[0], [selectedStage]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setEvaluatedDocTypes(null);
+    if (!teamCode) return undefined;
+    getEvaluationHistory(teamCode)
+      .then((history) => {
+        if (cancelled) return;
+        setEvaluatedDocTypes(new Set(
+          (history || []).map((h) => extractSubmissionMeta(h.fileName).documentType).filter(Boolean)
+        ));
+      })
+      // If history can't be loaded, don't lock anyone out over it.
+      .catch(() => { if (!cancelled) setEvaluatedDocTypes(new Set(STAGES.map((s) => s.targetType))); });
+    return () => { cancelled = true; };
+  }, [teamCode]);
+
+  // SMART Goals as matrix rows (G1, G2, …) and, for each SRS component mapped in Proposal → SRS,
+  // the goals it belongs to. The SRS → target stages list their sources under these goals.
+  const goalRows = useMemo(
+    () => groupGoalsIntoClusters(smartGoals).map((cluster, index) => ({
+      id: cluster.id,
+      code: `G${index + 1}`,
+      memberIds: [cluster.id, ...cluster.children.map((child) => child.id)],
+      description: cluster.primary.description || '',
+      specifics: cluster.children.map((child) => child.description || ''),
+    })),
+    [smartGoals]
+  );
+
+  const srsGoalIndexes = useMemo(() => {
+    const rowByMember = new Map();
+    goalRows.forEach((row, index) => row.memberIds.forEach((id) => rowByMember.set(id, index)));
+    const result = new Map(); // SRS component id -> Set of goal row indexes
+    mappings.filter((m) => m.stage === 'PROPOSAL_SRS').forEach((m) => {
+      const index = rowByMember.get(m.sourceId);
+      if (index === undefined) return;
+      if (!result.has(m.targetId)) result.set(m.targetId, new Set());
+      result.get(m.targetId).add(index);
+    });
+    return result;
+  }, [goalRows, mappings]);
+
+  /**
+   * Unlock rule for the stages that start from the SRS (SRS → SDD, STD, SPMP): the team has an
+   * evaluated submission of the target document, and every SMART Goal has at least one SRS
+   * component from Proposal → SRS. Returns { locked, reasons } per stage key.
+   */
+  const stageLocks = useMemo(() => {
+    const locks = {};
+    STAGES.forEach((s) => {
+      if (s.sourceType !== 'SRS') {
+        locks[s.key] = { locked: false, reasons: [] };
+        return;
+      }
+      const reasons = [];
+      if (evaluatedDocTypes && !evaluatedDocTypes.has(s.targetType)) {
+        reasons.push(`The ${DOC_TYPE_LABELS[s.targetType] || s.targetType} has not been submitted and evaluated yet.`);
+      }
+      if (!loadingGoals && mappingsLoaded) {
+        if (goalRows.length === 0) {
+          reasons.push('No SMART Goals yet. Extract or add them in Proposal → SRS.');
+        } else {
+          const covered = new Set();
+          srsGoalIndexes.forEach((indexes) => indexes.forEach((i) => covered.add(i)));
+          const missing = goalRows.filter((_, i) => !covered.has(i)).map((row) => row.code);
+          if (missing.length) {
+            reasons.push(`Proposal → SRS is not finished: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} no SRS component yet.`);
+          }
+        }
+      }
+      locks[s.key] = { locked: reasons.length > 0, reasons };
+    });
+    return locks;
+  }, [evaluatedDocTypes, loadingGoals, mappingsLoaded, goalRows, srsGoalIndexes]);
+
   // Each doc type is produced as a target by exactly one earlier stage. A component only
   // becomes a valid source once it's been mapped as a target in that preceding stage.
   const precedingStage = useMemo(
     () => STAGES.find((s) => s.targetType === stage.sourceType) || null,
     [stage]
   );
+
+  // Stages whose source is a SMART Goal besides Proposal → SRS (mirrors GOAL_SOURCE_STAGES on the server).
+  const goalSource = stage.sourceType === 'SRS';
 
   // A GENERAL objective and its SPECIFIC children are treated as one SMART Goal:
   // only the cluster (keyed by the GENERAL/orphan-SPECIFIC id) is a mappable source.
@@ -283,15 +366,28 @@ export function useStagedTraceability(showToast, teamCode) {
         goalKind: cluster.primary.goalKind,
       }));
     }
+    // SRS → SDD / STD / SPMP are mapped per SMART Goal: the goal is the source (G3 → SD-09),
+    // and its SRS components from Proposal → SRS are shown on its card as a guide.
+    if (goalSource) {
+      const srsLibrary = components.SRS || [];
+      return goalRows.map((row, index) => ({
+        id: row.id,
+        code: row.code,
+        description: row.description,
+        specifics: row.specifics,
+        srsComponents: srsLibrary.filter((c) => srsGoalIndexes.get(c.id)?.has(index)),
+      }));
+    }
     const library = components[stage.sourceType] || [];
     if (!precedingStage) return library;
     const mappedIds = new Set(
       mappings.filter((m) => m.stage === precedingStage.key).map((m) => m.targetId)
     );
     return library.filter((item) => mappedIds.has(item.id));
-  }, [stage, precedingStage, smartGoals, components, mappings]);
+  }, [stage, goalSource, goalRows, srsGoalIndexes, precedingStage, smartGoals, components, mappings]);
 
   const targetItems = useMemo(() => components[stage.targetType] || [], [stage, components]);
+
 
   const mappingsForStage = useMemo(
     () => mappings.filter((m) => m.stage === selectedStage),
@@ -624,8 +720,8 @@ export function useStagedTraceability(showToast, teamCode) {
       const verified = {
         status: unmapped.length === 0 ? 'verified' : 'attention',
         message: unmapped.length === 0
-          ? `All ${stage.label} source components are traced.`
-          : `${unmapped.length} source component(s) in ${stage.label} are not yet mapped.`,
+          ? `All ${stage.label} ${goalSource ? 'SMART Goals' : 'source components'} are traced.`
+          : `${unmapped.length} ${goalSource ? 'SMART Goal(s)' : 'source component(s)'} in ${stage.label} are not yet mapped.`,
         verifiedAt: new Date().toISOString(),
       };
       setVerification(verified);
@@ -652,6 +748,8 @@ export function useStagedTraceability(showToast, teamCode) {
     stages: STAGES,
     stage,
     precedingStage,
+    stageLocks,
+    stageLock: stageLocks[stage.key] || { locked: false, reasons: [] },
     selectedStage,
     setSelectedStage,
 
@@ -676,6 +774,7 @@ export function useStagedTraceability(showToast, teamCode) {
 
     sourceItems,
     targetItems,
+    goalSource,
     selectedSourceId,
     selectedTargetIds,
     selectSource,

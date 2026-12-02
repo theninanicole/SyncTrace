@@ -23,7 +23,7 @@ public class MappingSuggestion {
     private LocalDateTime decidedAt;
     private LocalDateTime createdAt;
 
-    // ── Validation metric M5 (Flyway V1). Suggestions are never deleted: rows left undecided
+    // ── Validation metric M5 (db/migration V1). Suggestions are never deleted: rows left undecided
     // by Discard or by regenerating stay PENDING with withdrawnAt set, so every suggestion ever
     // shown stays countable.
     @Column(name = "resulting_link_id") private Long resultingLinkId;

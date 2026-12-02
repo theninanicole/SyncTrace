@@ -1,5 +1,6 @@
 import { DOC_TYPE_LABELS } from '../../../constants';
 import SmartGoalPanel from './SmartGoalPanel';
+import GoalSourceColumn from './GoalSourceColumn';
 import ComponentLibraryColumn from './ComponentLibraryColumn';
 import MappingControls from './MappingControls';
 
@@ -71,6 +72,18 @@ function MappingWorkspace({ tm, onExtractGoalsClick, onExtractComponentsClick, o
             onDeleteGoal={tm.deleteGoal}
             readOnly={readOnly}
           />
+        ) : tm.goalSource ? (
+          <GoalSourceColumn
+            heading="SMART Goals (Source)"
+            goals={sourceItems}
+            loading={loadingGoals || loadingComponents}
+            selectedId={selectedSourceId}
+            linkedIds={linkedSourceIds}
+            mappedCounts={mappedSourceCounts}
+            onSelect={selectSource}
+            onPreview={onPreviewComponentClick}
+            emptyHint={`Extract SMART Goals and finish Proposal → SRS before mapping ${stage.label}.`}
+          />
         ) : (
           <ComponentLibraryColumn
             heading={`${DOC_TYPE_LABELS[stage.sourceType]} Components (Source)`}
@@ -94,6 +107,7 @@ function MappingWorkspace({ tm, onExtractGoalsClick, onExtractComponentsClick, o
 
       <MappingControls
         stage={stage}
+        sourceIsGoal={isProposalStage || tm.goalSource}
         sourceItems={sourceItems}
         targetItems={targetItems}
         selectedSourceId={selectedSourceId}

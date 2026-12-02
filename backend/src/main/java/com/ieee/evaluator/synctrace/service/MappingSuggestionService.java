@@ -324,6 +324,9 @@ public class MappingSuggestionService {
     }
 
     private List<Candidate> sources(String team, StagedMappingService.Stage stage) {
+        if (StagedMappingService.takesGoalSource(stage) && !"PROPOSAL".equals(stage.sourceType())) {
+            return goalSourcesWithSrs(team);
+        }
         if ("PROPOSAL".equals(stage.sourceType())) {
             return goalRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(team).stream()
                 .filter(goal -> goal.getGoalKind() == GoalKind.GENERAL || goal.getParentGoalId() == null)
@@ -430,6 +433,32 @@ public class MappingSuggestionService {
         suggestion.setDecidedBy(user);
         suggestion.setDecidedAt(LocalDateTime.now());
         suggestionRepository.save(suggestion);
+    }
+
+    /**
+     * Sources of the goal-mapped stages (SRS → SDD / STD / SPMP): each SMART Goal that has SRS
+     * components from Proposal → SRS, described by the goal (General goal and its Specific
+     * objectives) and those SRS components, so the AI suggests targets for the whole goal.
+     */
+    private List<Candidate> goalSourcesWithSrs(String team) {
+        Map<Long, LinkedHashSet<Long>> srsByGoal = new LinkedHashMap<>();
+        stagedRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(team).stream()
+            .filter(mapping -> "PROPOSAL_SRS".equals(mapping.getStage()))
+            .forEach(mapping -> srsByGoal.computeIfAbsent(mapping.getSourceId(), id -> new LinkedHashSet<>())
+                .add(mapping.getTargetId()));
+        if (srsByGoal.isEmpty()) return List.of();
+        Map<Long, TraceComponentSummaryDTO> srsById = findConfirmedTargets(team, DocType.SRS).stream()
+            .collect(Collectors.toMap(TraceComponentSummaryDTO::id, Function.identity(), (a, b) -> a));
+        List<Candidate> result = new ArrayList<>();
+        for (SmartGoal goal : goalRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(team)) {
+            Set<Long> srsIds = srsByGoal.get(goal.getId());
+            if (srsIds == null) continue;
+            StringBuilder text = new StringBuilder(goalText(goal)).append("\nSRS components of this goal:");
+            srsIds.stream().map(srsById::get).filter(Objects::nonNull).forEach(srs -> text.append("\n- ")
+                .append(ComponentCodeHelper.displayName(srs.name(), srs.codeName())));
+            result.add(new Candidate(goal.getId(), truncate(text.toString())));
+        }
+        return result;
     }
 
     private String goalText(SmartGoal goal) {

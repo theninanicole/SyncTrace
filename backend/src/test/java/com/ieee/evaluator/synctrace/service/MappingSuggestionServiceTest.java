@@ -134,7 +134,7 @@ class MappingSuggestionServiceTest {
     }
 
     @Test
-    void nonFirstStageUsesOnlyTargetsFromThePrecedingStage() throws Exception {
+    void srsStagesSuggestPerGoalFromTheGoalAndItsSrsComponents() throws Exception {
         when(resolver.findTeamSummaries("TEAM", DocType.SRS, ""))
             .thenReturn(List.of(summary(10L, "Mapped use case"), summary(11L, "Unmapped use case")));
         when(resolver.findTeamSummaries("TEAM", DocType.SDD, ""))
@@ -142,12 +142,18 @@ class MappingSuggestionServiceTest {
         when(staged.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc("TEAM"))
             .thenReturn(List.of(link("PROPOSAL_SRS", 1, 10)));
         when(provider.complete(anyString()))
-            .thenReturn("[{\"sourceId\":10,\"targetId\":20,\"score\":0.9}]");
+            .thenReturn("[{\"sourceId\":1,\"targetId\":20,\"score\":0.9}]");
 
         List<MappingSuggestion> result = service.generate("TEAM", "SRS_SDD", "session").suggestions();
 
+        // The source is the SMART Goal; the prompt describes it with its SRS components.
         assertEquals(1, result.size());
-        assertEquals(10L, result.get(0).getSourceId());
+        assertEquals(1L, result.get(0).getSourceId());
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(provider).complete(prompt.capture());
+        org.junit.jupiter.api.Assertions.assertTrue(prompt.getValue().contains("Manage accounts"), prompt.getValue());
+        org.junit.jupiter.api.Assertions.assertTrue(prompt.getValue().contains("Mapped use case"), prompt.getValue());
+        org.junit.jupiter.api.Assertions.assertFalse(prompt.getValue().contains("Unmapped use case"), prompt.getValue());
     }
 
     @Test

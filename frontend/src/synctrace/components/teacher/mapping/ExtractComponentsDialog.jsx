@@ -15,7 +15,7 @@ function ExtractComponentsDialog({ isOpen, onClose, teamCode, stage, extracting,
     setCheckedIds(new Set());
     setLoading(true);
     setLoadError(null);
-    getEvaluationHistory()
+    getEvaluationHistory(teamCode)
       .then(setHistoryItems)
       .catch((err) => setLoadError(err.message || 'Failed to load evaluated documents.'))
       .finally(() => setLoading(false));

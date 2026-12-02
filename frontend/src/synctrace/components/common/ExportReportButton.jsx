@@ -8,7 +8,8 @@ const FORMAT_OPTIONS = [
   { value: 'pdf', label: 'PDF', description: 'Formatted document, ready to share or print.' },
 ];
 
-function ExportReportButton({ showToast, teamCode, className = 'btn btn--primary', disabled = false }) {
+/** @param onExported called after a successful export (ends the teacher's review session, REQ-407) */
+function ExportReportButton({ showToast, teamCode, className = 'btn btn--primary', disabled = false, onExported }) {
   const [isOpen, setIsOpen] = useState(false);
   const [format, setFormat] = useState('json');
   const [loading, setLoading] = useState(false);
@@ -32,6 +33,7 @@ function ExportReportButton({ showToast, teamCode, className = 'btn btn--primary
       await exportAuditReport(teamCode, format);
       showToast(`Exported report as ${format.toUpperCase()}`, 'success');
       setIsOpen(false);
+      onExported?.(format);
     } catch (err) {
       showToast(err.message || 'Export failed', 'error');
     } finally {

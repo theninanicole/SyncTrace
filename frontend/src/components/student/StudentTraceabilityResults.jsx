@@ -22,6 +22,8 @@ function StudentTraceabilityResults({ teamCode }) {
     setAiFindings,
     setAiRecommendations,
     refresh,
+    reviewIssue,
+    undoIssueReview,
   } = useTraceabilityResultsData(teamCode, { enabled: Boolean(teamCode), showToast });
 
   const {
@@ -114,6 +116,8 @@ function StudentTraceabilityResults({ teamCode }) {
             analysisStatus={analysisStatus}
             issuesEmptyMessage="No continuity issues for your team yet."
             readOnly
+            onReviewIssue={reviewIssue}
+            onUndoIssueReview={undoIssueReview}
           />
 
           <ComponentDetailModal

@@ -46,6 +46,7 @@ function groupBySource(mappingsForStage, sourceItems, targetItems) {
 
 function MappingControls({
   stage,
+  sourceIsGoal = false,
   sourceItems,
   targetItems,
   selectedSourceId,
@@ -79,7 +80,7 @@ function MappingControls({
         <div className="stm-coverage" aria-label={`${stage.label} coverage`}>
           <div className="stm-coverage__stat">
             <span className="stm-coverage__value">{coverage.total}</span>
-            <span className="stm-coverage__label">{isProposalStage ? 'SMART Goals' : 'Sources'}</span>
+            <span className="stm-coverage__label">{sourceIsGoal ? 'SMART Goals' : 'Sources'}</span>
           </div>
           <div className="stm-coverage__stat stm-coverage__stat--ok">
             <span className="stm-coverage__value">{coverage.mapped}</span>
@@ -91,7 +92,7 @@ function MappingControls({
           </div>
           <div className="stm-coverage__stat">
             <span className="stm-coverage__value">{coverage.percent}%</span>
-            <span className="stm-coverage__label">{isProposalStage ? 'Goal coverage' : 'Coverage'}</span>
+            <span className="stm-coverage__label">{sourceIsGoal ? 'Goal coverage' : 'Coverage'}</span>
           </div>
           {isProposalStage && coverage.total > 0 && (
             <p className={`stm-coverage__note ${coverage.percent >= 90 ? 'stm-coverage__note--ok' : ''}`}>
@@ -103,7 +104,7 @@ function MappingControls({
 
       <div className="stm-controls__preview">
         <div className={`stm-controls__slot ${selectedSource ? 'stm-controls__slot--filled' : ''}`}>
-          <span className="stm-controls__slot-label">{isProposalStage ? 'Source · SMART Goal' : 'Source'}</span>
+          <span className="stm-controls__slot-label">{sourceIsGoal ? 'Source · SMART Goal' : 'Source'}</span>
           {selectedSource ? (
             <>
               <span className="stm-controls__slot-value"><ItemLine item={selectedSource} /></span>
@@ -124,7 +125,7 @@ function MappingControls({
             </>
           ) : (
             <span className="stm-controls__slot-value">
-              Select {isProposalStage ? 'a goal' : 'a source'}
+              Select {sourceIsGoal ? 'a goal' : 'a source'}
             </span>
           )}
         </div>

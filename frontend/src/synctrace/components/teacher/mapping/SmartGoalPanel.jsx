@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { groupGoalsIntoClusters } from '../../../constants';
 
 /** Inline textarea for adding or rewording a goal. */
@@ -79,6 +80,14 @@ function SmartGoalPanel({
   // One open editor at a time: { mode: 'edit', id } | { mode: 'add-general' } | { mode: 'add-specific', parentId }
   const [editor, setEditor] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  // Specific objectives are collapsed under their General objective until opened.
+  const [expandedIds, setExpandedIds] = useState(() => new Set());
+  const toggleExpanded = (id) => setExpandedIds((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const clusters = groupGoalsIntoClusters(smartGoals);
   const canEdit = !readOnly && Boolean(onUpdateGoal);
 
@@ -139,8 +148,17 @@ function SmartGoalPanel({
           const isLinked = linkedIds?.has(cluster.id);
           const isGeneral = cluster.primary.goalKind === 'GENERAL';
           const editingPrimary = editor?.mode === 'edit' && editor.id === cluster.id;
+          const childCount = cluster.children.length;
+          const expanded = expandedIds.has(cluster.id);
           return (
-            <div key={cluster.id} className="stm-goal-cluster">
+            <div
+              key={cluster.id}
+              className={[
+                'stm-goal-cluster',
+                isSelected ? 'stm-goal-cluster--selected' : '',
+                isLinked ? 'stm-goal-cluster--linked' : '',
+              ].filter(Boolean).join(' ')}
+            >
               {editingPrimary ? (
                 <GoalEditor
                   initialValue={cluster.primary.description}
@@ -150,11 +168,7 @@ function SmartGoalPanel({
               ) : (
                 <button
                   type="button"
-                  className={[
-                    'stm-goal-node',
-                    isSelected ? 'stm-goal-node--selected' : '',
-                    isLinked ? 'stm-goal-node--linked' : '',
-                  ].filter(Boolean).join(' ')}
+                  className="stm-goal-node"
                   onClick={() => onSelect(cluster.id)}
                   aria-pressed={isSelected}
                 >
@@ -176,7 +190,18 @@ function SmartGoalPanel({
                   onCancelDelete={() => setConfirmDeleteId(null)}
                 />
               )}
-              {cluster.children.length > 0 && (
+              {childCount > 0 && (
+                <button
+                  type="button"
+                  className="stm-goal-cluster__toggle"
+                  aria-expanded={expanded}
+                  onClick={() => toggleExpanded(cluster.id)}
+                >
+                  {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                  {expanded ? 'Hide' : 'Show'} {childCount} specific objective{childCount === 1 ? '' : 's'}
+                </button>
+              )}
+              {childCount > 0 && expanded && (
                 <ul className="tm-goal-item__children tm-goal-summary__children">
                   {cluster.children.map((child) => {
                     const editingChild = editor?.mode === 'edit' && editor.id === child.id;
@@ -208,7 +233,7 @@ function SmartGoalPanel({
                   })}
                 </ul>
               )}
-              {canEdit && isGeneral && (
+              {canEdit && isGeneral && (expanded || childCount === 0) && (
                 editor?.mode === 'add-specific' && editor.parentId === cluster.id ? (
                   <GoalEditor
                     placeholder="Specific objective"

@@ -56,11 +56,20 @@ public class AiController {
 
     // ── GET /api/ai/history ───────────────────────────────────────────────────
 
+    /**
+     * Latest evaluations (paged by {@code limit}), or every evaluation of one file. With
+     * {@code teamCode}, every evaluation of that team's documents, regardless of how many newer
+     * evaluations other teams have (the SyncTrace extraction dialogs need older documents too).
+     */
     @GetMapping("/history")
     public ResponseEntity<?> getHistory(
             @RequestParam(required = false) String fileId,
+            @RequestParam(required = false) String teamCode,
             @RequestParam(defaultValue = "25") Integer limit) {
         try {
+            if (teamCode != null && !teamCode.isBlank() && (fileId == null || fileId.isBlank())) {
+                return ResponseEntity.ok(historyRepository.findSummariesForTeam(teamCode.trim()));
+            }
             int pageSize = Math.max(1, Math.min(limit == null ? 25 : limit, 100));
             String normalizedFileId = (fileId == null || fileId.isBlank()) ? null : fileId.trim();
             return ResponseEntity.ok(
@@ -70,6 +79,23 @@ public class AiController {
             e.printStackTrace();
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body("Failed to retrieve history.");
+        }
+    }
+
+    // ── GET /api/ai/history/evaluated-file-ids ───────────────────────────────
+
+    /**
+     * Every file that has been evaluated, for the Submissions table's "Re-Evaluate" label. The
+     * history list is paged (latest 25), so it cannot answer this for older evaluations.
+     */
+    @GetMapping("/history/evaluated-file-ids")
+    public ResponseEntity<?> getEvaluatedFileIds() {
+        try {
+            return ResponseEntity.ok(historyRepository.findEvaluatedFileIds());
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Failed to retrieve evaluated files.");
         }
     }
 

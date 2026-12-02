@@ -48,7 +48,8 @@ public class AuditExportController {
             byte[] reportData = validationTiming.time(ValidationOperation.AUDIT_EXPORT,
                 ValidationContext.forTeam(effectiveTeamCode).exportFormat(normalizedFormat)
                     .notARunWhen(error -> error instanceof IllegalArgumentException),
-                () -> auditExportService.exportAuditReport(effectiveTeamCode, normalizedFormat),
+                // Teacher exports add the Measurable Targets section (REQ-408); student exports do not.
+                () -> auditExportService.exportAuditReport(effectiveTeamCode, normalizedFormat, !accessGuard.isStudent()),
                 bytes -> bytes.length);
 
             MediaType mediaType = switch (normalizedFormat) {

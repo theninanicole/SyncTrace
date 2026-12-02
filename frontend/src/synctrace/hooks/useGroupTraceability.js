@@ -34,6 +34,8 @@ export function useGroupTraceability(teamCode, showToast) {
     analysisStatus,
     summary,
     refresh,
+    reviewIssue,
+    undoIssueReview,
   } = useTraceabilityResultsData(teamCode, { showToast, enabled: Boolean(teamCode), includeSummary: true });
 
   const [section, setSection] = useState('');
@@ -80,8 +82,12 @@ export function useGroupTraceability(teamCode, showToast) {
     readinessScore: typeof summary?.readinessScore === 'number' ? summary.readinessScore : derived.percent,
     readinessStatus: summary?.status ?? null,
     findingCount: summary?.totalFindings ?? 0,
+    // Gaps dismissed in review; already left out of findingCount and the readiness score.
+    dismissedCount: summary?.dismissedFindings ?? 0,
     aiIssues,
     analysisStatus,
     reload,
+    reviewIssue,
+    undoIssueReview,
   };
 }

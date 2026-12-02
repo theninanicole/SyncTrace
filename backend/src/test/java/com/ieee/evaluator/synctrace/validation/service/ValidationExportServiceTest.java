@@ -1,6 +1,7 @@
 package com.ieee.evaluator.synctrace.validation.service;
 
 import com.ieee.evaluator.synctrace.model.MappingSuggestion;
+import com.ieee.evaluator.synctrace.repository.ContinuityFindingRepository;
 import com.ieee.evaluator.synctrace.repository.MappingSuggestionRepository;
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
 import com.ieee.evaluator.synctrace.validation.model.*;
@@ -32,7 +33,6 @@ class ValidationExportServiceTest {
     @BeforeEach
     void setUp() {
         ValidationEventRepository events = mock(ValidationEventRepository.class);
-        StageSessionRepository sessions = mock(StageSessionRepository.class);
         MappingSuggestionRepository suggestions = mock(MappingSuggestionRepository.class);
         AnalysisCoverageRepository coverage = mock(AnalysisCoverageRepository.class);
 
@@ -48,18 +48,6 @@ class ValidationExportServiceTest {
         event.setStatus("success");
         when(events.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(any(), any()))
             .thenReturn(List.of(event));
-
-        StageSession session = new StageSession();
-        session.setId(2L);
-        session.setTeamId("TEAM-A");
-        session.setStage("proposal_srs");
-        session.setStartedAt(Instant.parse("2026-11-25T01:05:00Z"));
-        session.setFinalizedAt(Instant.parse("2026-11-25T01:15:00Z"));
-        session.setWallClockMs(600_000L);
-        session.setActiveMs(480_000);
-        session.setFinalizedBy("uuid-2");
-        when(sessions.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(any(), any()))
-            .thenReturn(List.of(session));
 
         MappingSuggestion suggestion = new MappingSuggestion();
         suggestion.setId(3L);
@@ -85,9 +73,33 @@ class ValidationExportServiceTest {
         when(coverage.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAscIdAsc(any(), any()))
             .thenReturn(List.of(run));
 
-        ValidationSummaryService summary = new ValidationSummaryService(events, sessions, suggestions, coverage,
-            mock(TeamSummaryRowRepository.class), ValidationProperties.defaults(), ZoneOffset.UTC);
-        exportService = new ValidationExportService(summary, ZoneOffset.UTC);
+        FindingReviewRepository reviews = mock(FindingReviewRepository.class);
+        FindingReview review = new FindingReview();
+        review.setId(5L);
+        review.setTeamId("TEAM-A");
+        review.setFingerprint("fp-1");
+        review.setDecision(FindingReview.CONFIRMED);
+        review.setReviewerRole(FindingReview.TEACHER);
+        review.setReviewerUserId("uuid-teacher");
+        review.setReviewerEmail("teacher@example.edu");          // email: must never be exported
+        review.setDecidedAt(Instant.parse("2026-11-25T01:20:00Z"));
+        when(reviews.findAllByOrderByDecidedAtAscIdAsc()).thenReturn(List.of(review));
+
+        ReviewSessionRepository reviewSessions = mock(ReviewSessionRepository.class);
+        ReviewSession reviewSession = new ReviewSession();
+        reviewSession.setId(6L);
+        reviewSession.setTeamId("TEAM-A");
+        reviewSession.setTeacherUserId("uuid-teacher");
+        reviewSession.setStartedAt(Instant.parse("2026-11-25T02:00:00Z"));
+        reviewSession.setLastActivityAt(Instant.parse("2026-11-25T02:06:00Z"));
+        reviewSession.setLastHeartbeatAt(Instant.parse("2026-11-25T02:06:00Z"));
+        reviewSession.end(Instant.parse("2026-11-25T02:06:00Z"), ReviewSession.LEFT);
+        when(reviewSessions.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(any(), any()))
+            .thenReturn(List.of(reviewSession));
+
+        MeasurableTargetsService targets = new MeasurableTargetsService(events, suggestions, coverage,
+            reviews, reviewSessions, mock(ContinuityFindingRepository.class), ValidationProperties.defaults());
+        exportService = new ValidationExportService(targets, ZoneOffset.UTC);
     }
 
     private static Map<String, String> unzip(byte[] zip) throws Exception {
@@ -102,20 +114,36 @@ class ValidationExportServiceTest {
     }
 
     @Test
-    void zipHasTheSummaryAndOneRawCsvPerTable() throws Exception {
+    void zipHasTheTargetSummaryAndOneRawCsvPerSource() throws Exception {
         Map<String, String> files = unzip(exportService.exportZip(ValidationFilter.allTime(List.of())));
 
-        assertEquals(List.of("summary.csv", "validation_events.csv", "stage_sessions.csv",
-            "ai_suggestions.csv", "analysis_coverage.csv"), new ArrayList<>(files.keySet()));
+        assertEquals(List.of("summary.csv", "run_times.csv", "ai_suggestions.csv",
+            "finding_reviews.csv", "diagnosis_coverage.csv", "review_sessions.csv"), new ArrayList<>(files.keySet()));
 
-        String[] summary = files.get("summary.csv").replace("﻿", "").split("\r\n");
-        assertTrue(summary[0].startsWith("team_id,m1_count,m1_median_s,m1_max_s,m1_pct_within_target,m1_met"));
-        assertTrue(summary[0].contains("m5_acceptance_rate") && summary[0].contains("m7_coverage_pct"));
-        assertTrue(summary[1].startsWith("TEAM-A,1,12,12,100,true"), summary[1]);
+        String[] summary = files.get("summary.csv").replace("\uFEFF", "").split("\r\n");
+        List<String> header = List.of(summary[0].split(","));
+        List<String> row = List.of(summary[1].split(",", -1));
+        assertEquals("team_id", header.get(0));
+        assertEquals("TEAM-A", row.get(0));
+        assertEquals("1", row.get(header.indexOf("t1_runs")));
+        assertEquals("12", row.get(header.indexOf("t1_max_s")));
+        assertEquals("true", row.get(header.indexOf("t1_met")));
+        // T2 is read live from the saved matrix; with no matrix service here it has no data.
+        assertTrue(header.contains("t2_goal_coverage_pct"));
+        assertEquals("", row.get(header.indexOf("t2_goal_coverage_pct")));
+        assertEquals("0", row.get(header.indexOf("t2_goals")));
+        assertEquals("0", row.get(header.indexOf("t3_acceptance_rate")));
+        assertEquals("100", row.get(header.indexOf("t4_precision_pct")));
+        assertEquals("100", row.get(header.indexOf("t5_diagnosis_coverage_pct")));
+        assertEquals("6", row.get(header.indexOf("t6_latest_min")));
+        assertEquals("true", row.get(header.indexOf("t6_met")));
+        assertEquals("", row.get(header.indexOf("t7_met")), "no exports recorded: No data");
+        assertFalse(summary[0].contains("m4") || summary[0].contains("m6"), "M4 and M6 are not targets");
 
         assertTrue(files.get("ai_suggestions.csv").contains("proposal_srs"));
         assertTrue(files.get("ai_suggestions.csv").contains("uuid-3"));
-        assertTrue(files.get("stage_sessions.csv").contains("480000"));
+        assertTrue(files.get("finding_reviews.csv").contains("uuid-teacher"));
+        assertTrue(files.get("review_sessions.csv").contains("360000"));
     }
 
     @Test
@@ -136,16 +164,18 @@ class ValidationExportServiceTest {
     }
 
     @Test
-    void workbookHasASummarySheetAndOneSheetPerMetric() throws Exception {
+    void workbookHasASummarySheetAndOneSheetPerTarget() throws Exception {
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(
                 exportService.exportExcel(ValidationFilter.allTime(List.of()))))) {
-            assertEquals(9, workbook.getNumberOfSheets());
+            assertEquals(7, workbook.getNumberOfSheets());
             assertEquals("Summary", workbook.getSheetAt(0).getSheetName());
-            for (int i = 1; i <= 8; i++) {
-                assertTrue(workbook.getSheetAt(i).getSheetName().startsWith("M" + i), workbook.getSheetAt(i).getSheetName());
+            List<String> targets = List.of("T1", "T3", "T4", "T5", "T6", "T7");
+            for (int i = 1; i <= 6; i++) {
+                String name = workbook.getSheetAt(i).getSheetName();
+                assertTrue(name.startsWith(targets.get(i - 1)), name);
             }
             assertEquals("TEAM-A", workbook.getSheetAt(0).getRow(1).getCell(0).getStringCellValue());
-            assertEquals(1, workbook.getSheet(workbook.getSheetAt(1).getSheetName()).getLastRowNum()); // one M1 row
+            assertEquals(1, workbook.getSheet(workbook.getSheetAt(1).getSheetName()).getLastRowNum()); // one T1 run
         }
     }
 

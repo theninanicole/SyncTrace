@@ -12,6 +12,7 @@ export const LEVEL_WEIGHT = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 const AI_SEVERITY_CONFIDENCE = { CRITICAL: 97, HIGH: 90, MEDIUM: 75, LOW: 60 };
 
+
 function docTypeLabel(docType) {
   return DOC_TYPE_SEVERITY[docType]?.label || (docType === 'PROPOSAL' ? 'Proposal' : docType);
 }
@@ -68,12 +69,17 @@ export function buildAiIssues(findings, recommendations, goalCodeById = new Map(
 
     return {
       id: `ai-${finding.id}`,
+      findingId: finding.id,
+      // REQ-309 review state: { status, decision } (one shared decision per gap).
+      review: finding.review || null,
       level: rawLevel,
       confidence: AI_SEVERITY_CONFIDENCE[finding.severity] ?? AI_SEVERITY_CONFIDENCE[rawLevel],
-      title: `Continuity gap: ${fromLabel} → ${toLabel}${goalCode ? ` (${goalCode})` : ''}`,
+      // The goal code is shown once, as a chip beside the severity pill, not in the title or tags.
+      goalCode,
+      title: `Continuity gap: ${fromLabel} → ${toLabel}`,
       summary: readableIssueText(finding.description || 'The AI continuity check found a broken link between these artifacts.'),
       fix,
-      tags: ['AI Verified', goalCode, finding.teamCode].filter(Boolean),
+      tags: [finding.teamCode].filter(Boolean),
       reported: finding.detectedAt ? new Date(finding.detectedAt).toLocaleDateString() : undefined,
     };
   });

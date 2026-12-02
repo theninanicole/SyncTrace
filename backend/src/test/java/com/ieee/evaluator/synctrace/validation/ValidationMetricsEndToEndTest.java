@@ -293,7 +293,7 @@ class ValidationMetricsEndToEndTest {
                 files.put(entry.getName(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
             }
         }
-        assertEquals(5, files.size());
+        assertEquals(6, files.size()); // summary + one raw CSV per target source
         String summaryCsv = files.get("summary.csv").replace("﻿", "");
         assertEquals(2, summaryCsv.split("\r\n").length, "header + one team row");
         assertTrue(summaryCsv.contains(team));

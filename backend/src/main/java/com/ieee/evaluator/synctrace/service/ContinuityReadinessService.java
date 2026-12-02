@@ -6,6 +6,9 @@ import com.ieee.evaluator.synctrace.model.TraceComponent.DocType;
 import com.ieee.evaluator.synctrace.repository.ContinuityFindingRepository;
 import com.ieee.evaluator.synctrace.repository.DiagnosticRecommendationRepository;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
+import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.TraceIssue;
+import com.ieee.evaluator.synctrace.validation.service.FindingReviewService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -49,6 +52,13 @@ public class ContinuityReadinessService {
         this.clusterService = clusterService;
     }
 
+    private FindingReviewService reviewService;
+
+    @Autowired(required = false)
+    void setFindingReviewService(FindingReviewService reviewService) {
+        this.reviewService = reviewService;
+    }
+
     public Map<String, Object> getTeamReadinessSummary(String teamCode) {
         if (teamCode == null || teamCode.isBlank()) {
             throw new IllegalArgumentException("teamCode is required");
@@ -59,7 +69,19 @@ public class ContinuityReadinessService {
         // every team's readiness down regardless of what was actually mapped.
         List<GoalCluster> clusters = clusterService.clustersForTeam(teamCode);
         Set<DocType> established = clusterService.establishedDocTypes(clusters);
-        List<ContinuityFinding> findings = findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(teamCode.trim());
+        List<ContinuityFinding> allFindings = findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(teamCode.trim());
+        // REQ-309: a gap dismissed in review was judged a false positive, so it no longer counts
+        // against the score, status or ready goals (matching the matrix). Confirmed and
+        // unreviewed gaps still count.
+        Set<Long> dismissedIds = reviewService == null
+            ? Set.of()
+            : reviewService.dismissedFindingIds(allFindings, teamCode.trim());
+        List<ContinuityFinding> findings = allFindings.stream()
+            .filter(finding -> !dismissedIds.contains(finding.getId()))
+            .toList();
+        List<ContinuityFinding> dismissedFindings = allFindings.stream()
+            .filter(finding -> dismissedIds.contains(finding.getId()))
+            .toList();
         Map<Long, List<DiagnosticRecommendation>> recommendationsByFinding = getRecommendationsByFinding(findings);
 
         int totalGoals = clusters.size();
@@ -77,8 +99,17 @@ public class ContinuityReadinessService {
                 .filter(finding -> finding.getGoalId() != null && memberIds.contains(finding.getGoalId()))
                 .count();
 
+            List<ContinuityFinding> dismissedForGoal = dismissedFindings.stream()
+                .filter(finding -> finding.getGoalId() != null && memberIds.contains(finding.getGoalId()))
+                .toList();
+            Set<String> dismissedHere = new HashSet<>();
+            dismissedForGoal.forEach(finding -> dismissedHere.add(finding.getDescription()));
+
             boolean fullCoverage = coveredTypes.containsAll(REQUIRED_DOC_TYPES);
-            boolean strictCoverage = fullCoverage && clusterService.evaluate(cluster, established).isEmpty();
+            // Rule issues are re-evaluated live; one already dismissed as a finding doesn't block.
+            boolean strictCoverage = fullCoverage && clusterService.evaluate(cluster, established).stream()
+                .map(TraceIssue::description)
+                .allMatch(dismissedHere::contains);
             if (goalFindingCount == 0 && fullCoverage) readyGoals++;
             if (goalFindingCount == 0 && strictCoverage) strictReadyGoals++;
 
@@ -98,6 +129,7 @@ public class ContinuityReadinessService {
                 .map(Enum::name)
                 .toList());
             goalSummary.put("findingCount", goalFindingCount);
+            goalSummary.put("dismissedFindingCount", dismissedForGoal.size());
             goalSummaries.add(goalSummary);
         }
 
@@ -135,6 +167,7 @@ public class ContinuityReadinessService {
         summary.put("readyGoals", readyGoals);
         summary.put("strictReadyGoals", strictReadyGoals);
         summary.put("totalFindings", totalFindings);
+        summary.put("dismissedFindings", dismissedFindings.size());
         summary.put("findingsWithRecommendations", resolvedFindingCount);
         summary.put("totalMappedComponents", totalMappedComponents);
         summary.put("severityCounts", severityCounts);

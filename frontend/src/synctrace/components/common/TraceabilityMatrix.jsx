@@ -102,8 +102,20 @@ function TraceabilityMatrix({
           {filteredRows.map((row) => {
             const hasAnalysisRun = Boolean(analysisStatus?.lastAnalyzedAt);
             const requiredDocTypes = row.activeDocTypes || visibleDocColumns.map((column) => column.key);
-            const complete = requiredDocTypes.length > 0
-              && requiredDocTypes.every((docType) => (row.cells[docType] || []).length > 0);
+            const missingDocTypes = requiredDocTypes.filter((docType) => (row.cells[docType] || []).length === 0);
+            const issues = row.validationIssues || [];
+            // Passed needs a completed analysis, every active document type mapped,
+            // and no continuity findings for this goal. Mapping alone is not enough.
+            const complete = hasAnalysisRun
+              && requiredDocTypes.length > 0
+              && missingDocTypes.length === 0
+              && issues.length === 0;
+            const failReasons = [
+              ...(missingDocTypes.length
+                ? [`Missing ${missingDocTypes.map((docType) => (docType === 'IMPLEMENTATION' ? 'CODE' : docType)).join(', ')}`]
+                : []),
+              ...issues,
+            ];
             const goalDetails = [
               row.description,
               ...(row.specificDescriptions?.length
@@ -161,18 +173,23 @@ function TraceabilityMatrix({
                 })}
 
                 <div className="trm-cell trm-cell--last trm-cell--status">
-                  {complete ? (
-                    <span className="trm-status-badge trm-status-badge--pass" title="All active document types are mapped for this goal.">
-                      <CircleCheck size={14} /> Passed
-                    </span>
-                  ) : !hasAnalysisRun ? (
+                  {!hasAnalysisRun ? (
                     <span className="trm-status-badge trm-status-badge--neutral" title="Run AI Analysis to verify continuity.">
                       <CircleDashed size={14} /> Not analyzed
+                    </span>
+                  ) : complete ? (
+                    <span
+                      className="trm-status-badge trm-status-badge--pass"
+                      title={row.dismissedIssues?.length
+                        ? `All active document types are mapped; ${row.dismissedIssues.length} gap${row.dismissedIssues.length === 1 ? ' was' : 's were'} dismissed in review.`
+                        : 'All active document types are mapped and analysis found no continuity issues.'}
+                    >
+                      <CircleCheck size={14} /> Passed
                     </span>
                   ) : (
                     <span
                       className="trm-status-badge trm-status-badge--fail"
-                      title={row.validationIssues?.join('; ') || 'Required component coverage is incomplete.'}
+                      title={failReasons.join('; ') || 'Required component coverage is incomplete.'}
                     >
                       <CircleX size={14} /> Failed
                     </span>

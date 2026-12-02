@@ -318,6 +318,27 @@ export const getContinuityFindings = async (teamCode) => {
     return data;
 };
 
+// REQ-309: Confirm / Dismiss a continuity gap finding. Returns { findingId, review }.
+export const reviewContinuityFinding = async (findingId, decision, reason) => {
+    const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/findings/${findingId}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, reason: reason || null }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Failed to save the review.');
+    return data;
+};
+
+export const undoContinuityFindingReview = async (findingId) => {
+    const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/findings/${findingId}/review`, {
+        method: 'DELETE',
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Failed to undo the review.');
+    return data;
+};
+
 export const getContinuityAnalysisStatus = async (teamCode) => {
     const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/analysis-status/${encodeURIComponent(teamCode)}`);
     const data = await response.json();
@@ -529,5 +550,23 @@ export const sendStageHeartbeat = async (teamCode, stage, state) => {
         });
     } catch {
         // Metrics must never affect the mapping page.
+    }
+};
+
+/**
+ * REQ-407 teacher review session: `event` is 'beat' (with idleMs since the last interaction) or
+ * 'end' (with a reason: left, team_switch, export, idle). Never throws and never delays the page;
+ * keepalive lets the final beat leave while the page closes.
+ */
+export const sendReviewHeartbeat = async (teamCode, event, { idleMs = 0, reason } = {}) => {
+    try {
+        await fetchWithSession(`${API_BASE_URL}/synctrace/validation/review-heartbeat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ teamCode, event, idleMs: Math.round(idleMs), reason }),
+            keepalive: true,
+        });
+    } catch {
+        // Metrics must never affect the results page.
     }
 };

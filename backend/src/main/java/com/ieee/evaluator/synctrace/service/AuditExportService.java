@@ -1,6 +1,10 @@
 package com.ieee.evaluator.synctrace.service;
 
 import tools.jackson.databind.ObjectMapper;
+import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsService;
+import com.ieee.evaluator.synctrace.validation.service.TargetSummary;
+import com.ieee.evaluator.synctrace.validation.service.TargetText;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.ieee.evaluator.synctrace.model.ArtifactKind;
 import com.ieee.evaluator.synctrace.model.ContinuityAnalysisRun;
 import com.ieee.evaluator.synctrace.model.ContinuityFinding;
@@ -86,7 +90,22 @@ public class AuditExportService {
         this.objectMapper = objectMapper;
     }
 
+    private MeasurableTargetsService targetsService;
+
+    @Autowired(required = false)
+    void setMeasurableTargetsService(MeasurableTargetsService targetsService) {
+        this.targetsService = targetsService;
+    }
+
     public byte[] exportAuditReport(String teamCode, String format) throws Exception {
+        return exportAuditReport(teamCode, format, false);
+    }
+
+    /**
+     * @param includeTargets add the "Measurable Targets" section (REQ-408). Teacher exports only:
+     *                       the targets are research measurements, not shown to students.
+     */
+    public byte[] exportAuditReport(String teamCode, String format, boolean includeTargets) throws Exception {
         if (teamCode == null || teamCode.isBlank()) {
             throw new IllegalArgumentException("teamCode is required");
         }
@@ -95,6 +114,7 @@ public class AuditExportService {
             throw new IllegalArgumentException("Unsupported format: " + format);
         }
         AuditReport report = buildReport(teamCode.trim());
+        if (includeTargets) report = report.withTargets(measurableTargets(teamCode.trim()));
         return switch (normalizedFormat) {
             case "csv" -> exportCsv(report);
             case "pdf" -> exportPdf(report);
@@ -149,7 +169,25 @@ public class AuditExportService {
             List<String> matrixColumns,
             List<MatrixRow> matrix,
             List<FindingRow> findings,
-            List<MappedComponent> components) {}
+            List<MappedComponent> components,
+            /** Null unless the section was requested; then the same values as the Metrics page. */
+            List<TargetSummary> measurableTargets) {
+
+        AuditReport withTargets(List<TargetSummary> targets) {
+            return new AuditReport(teamCode, generatedAt, lastAnalyzedAt, analysisOutdated, readiness, coverage,
+                matrixColumns, matrix, findings, components, targets);
+        }
+    }
+
+    private List<TargetSummary> measurableTargets(String teamCode) {
+        if (targetsService == null) return List.of();
+        try {
+            return targetsService.forTeam(teamCode).targets();
+        } catch (RuntimeException e) {
+            log.warn("Measurable targets unavailable for team {}: {}", teamCode, e.getMessage());
+            return List.of();
+        }
+    }
 
     AuditReport buildReport(String teamCode) {
         List<GoalCluster> clusters = clusterService.clustersForTeam(teamCode);
@@ -262,7 +300,7 @@ public class AuditExportService {
         }
 
         return new AuditReport(teamCode, LocalDateTime.now(), lastAnalyzedAt, analysisOutdated, readiness, coverage,
-            matrixColumns, matrix, findingRows, new ArrayList<>(mappedComponents.values()));
+            matrixColumns, matrix, findingRows, new ArrayList<>(mappedComponents.values()), null);
     }
 
     private ComponentRef toRef(TraceComponent c) {
@@ -417,6 +455,8 @@ public class AuditExportService {
             return item;
         }).toList());
 
+        if (report.measurableTargets() != null) root.put("measurableTargets", report.measurableTargets());
+
         return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(root);
     }
 
@@ -478,6 +518,20 @@ public class AuditExportService {
         for (MappedComponent m : report.components()) {
             appendCsvRow(csv, m.component().code(), m.component().name(), m.component().docType(),
                 humanize(m.component().artifactKind()), String.join(", ", m.goalCodes()));
+        }
+
+        if (report.measurableTargets() != null) {
+            csv.append("\n");
+            csv.append("Measurable Targets\n");
+            if (report.measurableTargets().isEmpty()) {
+                appendCsvRow(csv, "Measurable targets are unavailable.");
+            } else {
+                appendCsvRow(csv, "Code", "Target", "Goal", "Current value", "Detail", "Result");
+                for (TargetSummary t : report.measurableTargets()) {
+                    appendCsvRow(csv, t.getCode(), t.getLabel(), TargetText.target(t), TargetText.value(t),
+                        TargetText.detail(t), TargetText.result(t));
+                }
+            }
         }
 
         // UTF-8 byte order mark so Excel shows non-ASCII characters (names, dashes) correctly.
@@ -631,6 +685,37 @@ public class AuditExportService {
                 components.addCell(cell(new Phrase(String.join(", ", m.goalCodes()), cellFont)));
             }
             document.add(components);
+        }
+
+        if (report.measurableTargets() != null) {
+            document.add(spacer());
+            if (report.measurableTargets().isEmpty()) {
+                document.add(new Paragraph("Measurable Targets", headerFont));
+                document.add(new Paragraph("Measurable targets are unavailable.", textFont));
+            } else {
+                PdfPTable targets = new PdfPTable(new float[] {0.5f, 3.2f, 0.9f, 2.6f, 3.6f, 0.9f});
+                targets.setWidthPercentage(100);
+                targets.setSpacingBefore(4);
+                addSectionTitle(targets, "Measurable Targets", headerFont);
+                addHeaderCell(targets, "Code", boldFont);
+                addHeaderCell(targets, "Target", boldFont);
+                addHeaderCell(targets, "Goal", boldFont);
+                addHeaderCell(targets, "Current value", boldFont);
+                addHeaderCell(targets, "Detail", boldFont);
+                addHeaderCell(targets, "Result", boldFont);
+                for (TargetSummary t : report.measurableTargets()) {
+                    targets.addCell(cell(new Phrase(t.getCode(), boldFont)));
+                    targets.addCell(cell(new Phrase(t.getLabel(), cellFont)));
+                    targets.addCell(cell(new Phrase(TargetText.target(t), cellFont)));
+                    targets.addCell(cell(new Phrase(TargetText.value(t), cellFont)));
+                    targets.addCell(cell(new Phrase(TargetText.detail(t), cellFont)));
+                    Font resultFont = new Font(Font.HELVETICA, 9, Font.BOLD,
+                        Boolean.TRUE.equals(t.getTargetMet()) ? new Color(0x1E, 0x7B, 0x34)
+                            : Boolean.FALSE.equals(t.getTargetMet()) ? new Color(0xB4, 0x23, 0x18) : Color.GRAY);
+                    targets.addCell(cell(new Phrase(TargetText.result(t), resultFont)));
+                }
+                document.add(targets);
+            }
         }
 
         document.close();

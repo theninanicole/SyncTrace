@@ -13,7 +13,7 @@ public class MappingSuggestionPromptService {
             Return only a JSON array of likely traceability mappings.
             Each item must have sourceId, targetId, score (0 to 1), and a one-line reason.
             Do not invent ids. Use at most three targets per source.
-            Stage: """).append(stage).append("\nSources:\n");
+            Stage:""").append(' ').append(stage).append("\nSources:\n");
         sources.forEach(s -> prompt.append(s.id()).append(": ").append(s.text()).append('\n'));
         prompt.append("Targets:\n");
         targets.forEach(t -> prompt.append(t.id()).append(": ").append(t.text()).append('\n'));

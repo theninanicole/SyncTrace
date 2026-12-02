@@ -108,7 +108,6 @@ function ComponentLibraryColumn({
                         {c.sourceRemoved && <span className="stm-source-removed">Source removed</span>}
                         <span className="stm-component-card__type">
                           {c.type}
-                          {isLinked && <span className="stm-component-card__linked"> · linked to selection</span>}
                         </span>
                       </button>
                       <div className="stm-component-card__actions">

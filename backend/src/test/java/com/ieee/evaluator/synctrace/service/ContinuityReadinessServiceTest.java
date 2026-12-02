@@ -93,6 +93,7 @@ class ContinuityReadinessServiceTest {
         assertEquals(1, summary.get("totalGoals"));
         assertEquals(1, summary.get("readyGoals"));
         assertEquals(100, summary.get("readinessScore"));
+        // Every doc type is covered, but the SRS lacks an activity diagram and wireframe: not strictly ready.
         assertEquals("ON_TRACK", summary.get("status"));
         assertEquals(0, summary.get("strictReadyGoals"));
     }
@@ -184,6 +185,49 @@ class ContinuityReadinessServiceTest {
         assertEquals(92, summary.get("readinessScore"));
         assertEquals(0, summary.get("readyGoals"));
         assertEquals("ON_TRACK", summary.get("status"));
+    }
+
+    @Test
+    void dismissedGapsNoLongerCountAgainstReadiness() {
+        long goalId = 4L;
+        SmartGoal goal = new SmartGoal();
+        goal.setId(goalId);
+        goal.setDescription("Goal D");
+        goal.setTeamCode(TEAM_CODE);
+
+        when(goalRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(TEAM_CODE)).thenReturn(List.of(goal));
+        stubFullyCoveredGoal(goalId);
+
+        ContinuityFinding dismissed = new ContinuityFinding();
+        dismissed.setId(600L);
+        dismissed.setGoalId(goalId);
+        dismissed.setSeverity(ContinuityFinding.Severity.HIGH);
+        ContinuityFinding confirmed = new ContinuityFinding();
+        confirmed.setId(601L);
+        confirmed.setGoalId(goalId);
+        confirmed.setSeverity(ContinuityFinding.Severity.LOW);
+        List<ContinuityFinding> findings = List.of(dismissed, confirmed);
+        when(findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(TEAM_CODE)).thenReturn(findings);
+
+        com.ieee.evaluator.synctrace.validation.service.FindingReviewService reviews =
+                org.mockito.Mockito.mock(com.ieee.evaluator.synctrace.validation.service.FindingReviewService.class);
+        when(reviews.dismissedFindingIds(findings, TEAM_CODE)).thenReturn(java.util.Set.of(600L));
+        service.setFindingReviewService(reviews);
+
+        Map<String, Object> summary = service.getTeamReadinessSummary(TEAM_CODE);
+
+        // Only the LOW (confirmed) gap is penalised: 100 - 1. The dismissed HIGH gap is ignored.
+        assertEquals(99, summary.get("readinessScore"));
+        assertEquals(1, summary.get("totalFindings"));
+        assertEquals(1, summary.get("dismissedFindings"));
+        assertEquals(0, summary.get("readyGoals"));
+
+        // Once the remaining gap is dismissed too, the goal counts as ready.
+        when(reviews.dismissedFindingIds(findings, TEAM_CODE)).thenReturn(java.util.Set.of(600L, 601L));
+        Map<String, Object> allDismissed = service.getTeamReadinessSummary(TEAM_CODE);
+        assertEquals(100, allDismissed.get("readinessScore"));
+        assertEquals(0, allDismissed.get("totalFindings"));
+        assertEquals(1, allDismissed.get("readyGoals"));
     }
 
     /** Wires one mapped component per required doc type, all resolved to {@link #TEAM_CODE}. */

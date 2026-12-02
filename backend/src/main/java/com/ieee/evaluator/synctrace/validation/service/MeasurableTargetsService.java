@@ -1,0 +1,193 @@
+package com.ieee.evaluator.synctrace.validation.service;
+
+import com.ieee.evaluator.synctrace.model.ContinuityFinding;
+import com.ieee.evaluator.synctrace.model.MappingSuggestion;
+import com.ieee.evaluator.synctrace.repository.ContinuityFindingRepository;
+import com.ieee.evaluator.synctrace.repository.MappingSuggestionRepository;
+import com.ieee.evaluator.synctrace.service.TraceabilityClusterService;
+import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
+import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsCalculator.GoalCoverage;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
+import com.ieee.evaluator.synctrace.validation.model.*;
+import com.ieee.evaluator.synctrace.validation.repository.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Loads what the seven measurable targets (T1–T7, REQ-408) need and computes them per team and
+ * for all teams pooled. The Metrics page, the metric exports and the audit report all read the
+ * targets through here, so they agree.
+ */
+@Service
+public class MeasurableTargetsService {
+
+    public record Result(List<TeamTargets> teams, TeamTargets overall) {}
+
+    private final ValidationEventRepository eventRepository;
+    private final MappingSuggestionRepository suggestionRepository;
+    private final AnalysisCoverageRepository analysisCoverageRepository;
+    private final FindingReviewRepository reviewRepository;
+    private final ReviewSessionRepository reviewSessionRepository;
+    private final ContinuityFindingRepository findingRepository;
+    private final MeasurableTargetsCalculator calculator;
+    private final ZoneId serverZone;
+    private final Clock clock;
+
+    public MeasurableTargetsService(ValidationEventRepository eventRepository,
+            MappingSuggestionRepository suggestionRepository,
+            AnalysisCoverageRepository analysisCoverageRepository,
+            FindingReviewRepository reviewRepository,
+            ReviewSessionRepository reviewSessionRepository,
+            ContinuityFindingRepository findingRepository,
+            ValidationProperties properties) {
+        this.eventRepository = eventRepository;
+        this.suggestionRepository = suggestionRepository;
+        this.analysisCoverageRepository = analysisCoverageRepository;
+        this.reviewRepository = reviewRepository;
+        this.reviewSessionRepository = reviewSessionRepository;
+        this.findingRepository = findingRepository;
+        this.calculator = new MeasurableTargetsCalculator(properties);
+        this.serverZone = ZoneId.systemDefault();
+        this.clock = Clock.systemUTC();
+    }
+
+    private TraceabilityClusterService clusterService;
+
+    /** T2 reads the saved matrix; without it (unit tests) T2 reports No data. */
+    @Autowired(required = false)
+    void setTraceabilityClusterService(TraceabilityClusterService clusterService) {
+        this.clusterService = clusterService;
+    }
+
+    /** T2 for one team: its saved matrix as it is now, by the Results page's stage rule. */
+    GoalCoverage goalCoverage(String teamId) {
+        if (clusterService == null || teamId == null || teamId.isBlank()) return GoalCoverage.NONE;
+        List<GoalCluster> clusters = clusterService.clustersForTeam(teamId.trim());
+        return GoalCoverage.of(clusters, clusterService.establishedDocTypes(clusters));
+    }
+
+    /** Every raw record a summary or export of the measurable targets reads. */
+    public record Dataset(
+            List<ValidationEvent> events,
+            List<MappingSuggestion> suggestions,
+            List<AnalysisCoverage> analysisCoverage,
+            List<FindingReview> reviews,
+            List<ReviewSession> reviewSessions,
+            List<ContinuityFinding> currentFindings) {}
+
+    /** Every team in the filter (or every team with data), plus all of them pooled. */
+    @Transactional(readOnly = true)
+    public Result summarize(ValidationFilter filter) {
+        return summarize(filter, load(filter));
+    }
+
+    @Transactional(readOnly = true)
+    public Dataset load(ValidationFilter filter) {
+        LocalDateTime localFrom = LocalDateTime.ofInstant(filter.from(), serverZone);
+        LocalDateTime localTo = LocalDateTime.ofInstant(filter.to(), serverZone);
+        return new Dataset(
+            eventRepository.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(filter.from(), filter.to())
+                .stream().filter(e -> filter.includesTeam(e.getTeamId())).toList(),
+            suggestionRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAscIdAsc(localFrom, localTo)
+                .stream().filter(s -> filter.includesTeam(s.getTeamCode())).toList(),
+            analysisCoverageRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAscIdAsc(filter.from(), filter.to())
+                .stream().filter(c -> filter.includesTeam(c.getTeamId())).toList(),
+            // Decisions are loaded for all time: the window applies to when the deciding teacher
+            // decision was made, and undo/supersede history decides which decision is current.
+            reviewRepository.findAllByOrderByDecidedAtAscIdAsc()
+                .stream().filter(r -> filter.includesTeam(r.getTeamId())).toList(),
+            reviewSessionRepository.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(filter.from(), filter.to())
+                .stream().filter(s -> filter.includesTeam(s.getTeamId())).toList(),
+            findingRepository.findAll()
+                .stream().filter(f -> f.getTeamCode() != null && filter.includesTeam(f.getTeamCode())).toList());
+    }
+
+    public Result summarize(ValidationFilter filter, Dataset data) {
+        List<ValidationEvent> events = data.events();
+        List<MappingSuggestion> suggestions = data.suggestions();
+        List<AnalysisCoverage> analysisCoverage = data.analysisCoverage();
+        List<FindingReview> reviews = data.reviews();
+        List<ReviewSession> sessions = data.reviewSessions();
+        List<ContinuityFinding> findings = data.currentFindings();
+
+        Map<String, String> names = new TreeMap<>();
+        if (!filter.allTeams()) {
+            filter.teamIds().forEach(team -> names.putIfAbsent(ValidationFilter.key(team), team.trim()));
+        } else {
+            events.forEach(e -> addTeam(names, e.getTeamId()));
+            suggestions.forEach(s -> addTeam(names, s.getTeamCode()));
+            analysisCoverage.forEach(c -> addTeam(names, c.getTeamId()));
+            reviews.stream().filter(r -> filter.includesInstant(r.getDecidedAt())).forEach(r -> addTeam(names, r.getTeamId()));
+            sessions.forEach(s -> addTeam(names, s.getTeamId()));
+        }
+
+        Instant now = clock.instant();
+        var byTeamEvents = groupByTeam(events, ValidationEvent::getTeamId);
+        var byTeamSuggestions = groupByTeam(suggestions, MappingSuggestion::getTeamCode);
+        var byTeamAnalysis = groupByTeam(analysisCoverage, AnalysisCoverage::getTeamId);
+        var byTeamReviews = groupByTeam(reviews, FindingReview::getTeamId);
+        var byTeamSessions = groupByTeam(sessions, ReviewSession::getTeamId);
+        var byTeamFindings = groupByTeam(findings, ContinuityFinding::getTeamCode);
+
+        List<TeamTargets> teams = new ArrayList<>();
+        GoalCoverage pooledCoverage = GoalCoverage.NONE;
+        for (Map.Entry<String, String> team : names.entrySet()) {
+            String key = team.getKey();
+            GoalCoverage coverage = goalCoverage(team.getValue());
+            pooledCoverage = pooledCoverage.plus(coverage);
+            teams.add(new TeamTargets(team.getValue(), calculator.withGoalCoverage(calculator.summarize(new MeasurableTargetsCalculator.Data(
+                byTeamEvents.getOrDefault(key, List.of()),
+                byTeamSuggestions.getOrDefault(key, List.of()),
+                byTeamAnalysis.getOrDefault(key, List.of()),
+                byTeamReviews.getOrDefault(key, List.of()),
+                byTeamSessions.getOrDefault(key, List.of()),
+                gapKeys(byTeamFindings.getOrDefault(key, List.of())),
+                filter::includesInstant, now)), coverage)));
+        }
+
+        Set<String> inScope = names.keySet();
+        Function<String, Boolean> pooled = team -> team != null && inScope.contains(ValidationFilter.key(team));
+        TeamTargets overall = new TeamTargets(ValidationSummaryService.OVERALL_ID, calculator.withGoalCoverage(calculator.summarize(
+            new MeasurableTargetsCalculator.Data(
+                events.stream().filter(e -> pooled.apply(e.getTeamId())).toList(),
+                suggestions.stream().filter(s -> pooled.apply(s.getTeamCode())).toList(),
+                analysisCoverage.stream().filter(c -> pooled.apply(c.getTeamId())).toList(),
+                reviews.stream().filter(r -> pooled.apply(r.getTeamId())).toList(),
+                sessions.stream().filter(s -> pooled.apply(s.getTeamId())).toList(),
+                gapKeys(findings.stream().filter(f -> pooled.apply(f.getTeamCode())).toList()),
+                filter::includesInstant, now)), pooledCoverage));
+        return new Result(teams, overall);
+    }
+
+    /** One team, all time: the values the audit report's "Measurable Targets" section shows. */
+    @Transactional(readOnly = true)
+    public TeamTargets forTeam(String teamId) {
+        Result result = summarize(ValidationFilter.allTime(List.of(teamId)));
+        return result.teams().isEmpty() ? new TeamTargets(teamId, List.of()) : result.teams().get(0);
+    }
+
+    private static List<String> gapKeys(List<ContinuityFinding> findings) {
+        return findings.stream()
+            .map(f -> PrecisionCalculator.gapKey(f.getTeamCode(), FindingFingerprint.of(f)))
+            .toList();
+    }
+
+    private static void addTeam(Map<String, String> names, String teamId) {
+        if (teamId == null || teamId.isBlank()) return;
+        names.putIfAbsent(ValidationFilter.key(teamId), teamId.trim());
+    }
+
+    private static <T> Map<String, List<T>> groupByTeam(List<T> rows, Function<T, String> team) {
+        return rows.stream().filter(row -> team.apply(row) != null)
+            .collect(Collectors.groupingBy(row -> ValidationFilter.key(team.apply(row))));
+    }
+}

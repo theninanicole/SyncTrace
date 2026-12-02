@@ -6,6 +6,53 @@ Recording is always on. Nothing has to be started before a validation session.
 
 ---
 
+## Measurable SMART Goal targets (T1–T7)
+
+The Metrics page, the metric exports and the audit report's **Measurable Targets** section show the targets below. T1 and T3–T7 are built from the recorded data described in the rest of this document. T2 is read live from each team's saved traceability matrix, so it always matches the Results page. M4 (mapping stage time) and M6 (analysis run time) are still recorded, but they are not targets and are not shown.
+
+| Code | Target | Value | Source |
+|---|---|---|---|
+| T1 | Each retrieval, extraction or preprocessing run ≤ 30 s | latest, average and max run; runs over the limit | M1 + M2 (per document) + M3 (per repository) events |
+| T2 | SMART Goal coverage ≥ 90 % after user correction | covered cells ÷ (goal rows × stages started); a stage (document column) counts once any goal maps a component to it, the same rule as the Results page; a team that hasn't started any stage is left out (No data) and adds nothing to the All teams total | the saved matrix (goal mappings), as it is now; not limited by the date range |
+| T3 | ≥ 70 % of reviewed AI-suggested links accepted or edited | (accepted + edited) ÷ (accepted + edited + rejected) | `mapping_suggestions` (same rule as M5) |
+| T4 | Gap-detection precision ≥ 85 % | confirmed ÷ (confirmed + dismissed) | `continuity_finding_reviews` |
+| T5 | 100 % of detected gaps have an explanation and a recommendation | gaps with both ÷ gaps, over runs that found a gap; latest run shown | `validation_analysis_coverage` (M7) |
+| T6 | Teacher monitoring and review of a group ≤ 10 min | latest, average and max session | `validation_review_sessions` |
+| T7 | Audit report export ≤ 10 s | latest, average and max export, per format | M8 events |
+
+**Met / Not met / No data.** A time target is met when every run succeeded within its limit (`required-pct-within-target`, 100 % by default). A percentage target is met when it reaches the target. With nothing recorded, the result is "No data".
+
+**T4 precision (REQ-309).**
+- Teachers and students can mark each finding *Confirmed* or *Dismissed*, with an optional reason for a dismissal, in the Issues panel or the issue detail view. Each gap has one shared decision: whoever acts last sets it, and anyone can change or undo it.
+- No teacher verification is needed. Teacher and student decisions count the same.
+- Findings are regenerated on every analysis run, so each decision stores a copy of the finding and its analysis run. It also stores a fingerprint (team, goal, documents, description) that identifies the same gap in later runs, so the decision carries forward and each gap counts once.
+- Decisions are never deleted. A new decision or an undo sets `revoked_at` on the previous one.
+- Unreviewed gaps are the team's current findings with no decision. They are reported but are not part of the ratio.
+- The time filter applies to when the decision was made.
+
+**T6 review sessions (REQ-407).**
+- A session starts when a teacher opens a team's Traceability Results (the Results page or a team's page from the Overview). The page sends a heartbeat every minute with the time since the teacher last interacted.
+- The session ends when the teacher leaves the page, switches team or exports the report.
+- After 30 minutes without interaction, the session ends at the last interaction, so idle time is not counted. The next click, key press or scroll starts a new session.
+- A page that stops sending heartbeats (for example, a closed tab) ends at its last heartbeat.
+- Sessions are keyed by user id and recorded for teachers only.
+- Settings are under `synctrace.validation.review.*`. The T4 and T6 targets are `synctrace.validation.targets.precision-min-pct` and `review-max-ms`.
+
+**Audit report.** Teacher exports (PDF, JSON, CSV) add a *Measurable Targets* section with the team's all-time values, the same ones the Metrics page shows. Student exports leave it out, because the targets are research measurements.
+
+**Endpoints.**
+
+| Method | Path | Who |
+|---|---|---|
+| POST | `/api/synctrace/continuity/findings/{id}/review` `{decision, reason}` | teachers: any team; students: their own team (otherwise 403) |
+| DELETE | `/api/synctrace/continuity/findings/{id}/review` | same; undoes the gap's current decision, whoever made it |
+| POST | `/api/synctrace/validation/review-heartbeat` `{teamCode, event: beat\|end, idleMs, reason}` | teachers only |
+| GET | `/api/synctrace/validation/summary` | teachers only; now returns the targets per team and overall |
+
+Migrations: `V2__measurable_targets.sql`, and `V3__drop_goal_coverage.sql`, which removes the goal-coverage snapshot table V2 created. T2 no longer needs it: it is computed from the saved matrix on demand.
+
+---
+
 ## 1. What each metric measures
 
 | ID | Metric | Target | One measurement is… | Stored in |
@@ -104,11 +151,10 @@ Exports contain team codes and user IDs (Supabase user IDs) only, never names or
 
 ## 4. Database and migrations
 
-- Schema changes are in **Flyway** migration `backend/src/main/resources/db/migration/V1__validation_metrics.sql`. It creates `validation_events`, `validation_stage_sessions`, `validation_analysis_coverage`, `validation_sessions` and `validation_team_summary`, adds nullable columns to `mapping_suggestions`, and creates the view `ai_link_suggestions`.
-- Existing tables are still managed by Hibernate (`ddl-auto=update`), unchanged.
-- **First deployment:** on a database without Flyway history, Flyway records a baseline (version 0) and then applies V1. This was verified against a database built by the previous release, and an existing suggestion row survived. The migration is written to also work on an empty database.
-- `spring.flyway.enabled` can be turned off with `SPRING_FLYWAY_ENABLED=false`.
-- ⚠️ `./mvnw test` starts the full application (`IeeeDocsEvaluatorApplicationTests`), and Flyway migrates **whatever database `SPRING_DATASOURCE_URL` points to**. Point it at a test database when running tests.
+- The validation-metrics schema was created by `backend/src/main/resources/db/migration/V1__validation_metrics.sql` (later V2, V3). It creates `validation_events`, `validation_stage_sessions`, `validation_analysis_coverage`, `validation_sessions` and `validation_team_summary`, adds nullable columns to `mapping_suggestions`, and creates the view `ai_link_suggestions`.
+- **Flyway has been removed.** These scripts are already applied to the shared database and are kept for reference only; the app no longer runs them and no `flyway_schema_history` table is kept.
+- Tables and columns for entities are managed by Hibernate (`ddl-auto=update`). Views, special indexes and drops are not: run that SQL by hand (the V1–V3 scripts are safe to re-run on a new database, in order).
+- ⚠️ `./mvnw test` starts the full application (`IeeeDocsEvaluatorApplicationTests`), and Hibernate updates **whatever database `SPRING_DATASOURCE_URL` points to**. Point it at a test database when running tests.
 
 ## 5. Tests
 

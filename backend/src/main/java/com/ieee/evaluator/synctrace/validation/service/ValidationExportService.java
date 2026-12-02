@@ -19,42 +19,46 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * One-click export of every validation record. Each table is built once and rendered either
- * as CSV files in a ZIP (summary.csv + one raw CSV per table) or as one Excel workbook
- * (Summary sheet + one sheet per metric). Rows carry team codes and user ids only, never
- * names or emails.
+ * One-click export of the measurable SMART Goal targets (T1–T7) and the records behind them.
+ * Rendered either as CSV files in a ZIP (summary.csv + one raw CSV per source table) or as one
+ * Excel workbook (Summary sheet + one sheet per target). Rows carry team codes and user ids
+ * only, never names or emails.
  */
 @Service
 public class ValidationExportService {
 
     public record Table(String name, List<String> headers, List<List<Object>> rows) {}
 
-    private static final List<String> TIMED_SUMMARY_METRICS = List.of("M1", "M2", "M3", "M4", "M6", "M8");
-
     private static final List<String> EVENT_HEADERS = List.of("id", "team_id", "user_id", "metric_code",
         "operation", "repository_id", "export_format", "analysis_run_id", "started_at", "ended_at",
         "duration_ms", "status", "error_message", "item_count", "created_at");
-    private static final List<String> SESSION_HEADERS = List.of("id", "team_id", "stage", "started_at",
-        "finalized_at", "wall_clock_ms", "active_ms", "finalized_by", "links_saved",
-        "unmapped_sources_at_finalize");
     private static final List<String> SUGGESTION_HEADERS = List.of("id", "team_id", "stage", "source_id",
         "target_id", "score", "reason", "run_id", "generated_at", "decision", "decided_at", "decided_by",
         "decision_method", "resulting_link_id", "resulting_link_count", "withdrawn_at", "withdrawn_reason",
         "system_rejected");
     private static final List<String> COVERAGE_HEADERS = List.of("id", "analysis_run_id", "team_id",
         "gaps_detected", "gaps_provisional", "gaps_with_explanation", "gaps_with_recommendation",
-        "gaps_with_both", "generation_failures", "recommendation_status", "created_at");
+        "gaps_with_both", "generation_failures", "recommendation_status", "diagnosis_coverage_pct", "created_at");
+    private static final List<String> REVIEW_HEADERS = List.of("id", "team_id", "fingerprint", "finding_id",
+        "analysis_run_id", "goal_id", "doc_type_from", "doc_type_to", "severity", "description", "decision",
+        "reason", "reviewer_user_id", "reviewer_role", "counts_toward_precision", "decided_at", "revoked_at",
+        "revoked_by_user_id");
+    private static final List<String> REVIEW_SESSION_HEADERS = List.of("id", "team_id", "teacher_user_id",
+        "started_at", "last_activity_at", "ended_at", "end_reason", "duration_ms");
 
-    private final ValidationSummaryService summaryService;
+    /** Run-time sources: T1 (M1 goal extraction, M2 component extraction, M3 ingestion), T7 (M8 export). */
+    private static final Set<String> T1_METRICS = Set.of("M1", "M2", "M3");
+
+    private final MeasurableTargetsService targetsService;
     private final ZoneId serverZone;
 
     @Autowired
-    public ValidationExportService(ValidationSummaryService summaryService) {
-        this(summaryService, ZoneId.systemDefault());
+    public ValidationExportService(MeasurableTargetsService targetsService) {
+        this(targetsService, ZoneId.systemDefault());
     }
 
-    ValidationExportService(ValidationSummaryService summaryService, ZoneId serverZone) {
-        this.summaryService = summaryService;
+    ValidationExportService(MeasurableTargetsService targetsService, ZoneId serverZone) {
+        this.targetsService = targetsService;
         this.serverZone = serverZone;
     }
 
@@ -68,68 +72,95 @@ public class ValidationExportService {
 
     // ── Tables ──────────────────────────────────────────────────────────────
 
-    /** summary.csv plus the four raw tables, named as they appear in the ZIP. */
+    /** summary.csv plus one raw table per source, named as they appear in the ZIP. */
     public List<Table> tablesFor(ValidationFilter filter) {
-        ValidationDataset data = summaryService.load(filter);
-        List<TeamValidationSummary> summaries = summaryService.summarize(filter, data);
+        MeasurableTargetsService.Dataset data = targetsService.load(filter);
+        MeasurableTargetsService.Result result = targetsService.summarize(filter, data);
         return List.of(
-            summaryTable("summary.csv", summaries),
-            eventsTable("validation_events.csv", data.events(), e -> true),
-            sessionsTable("stage_sessions.csv", data.stageSessions()),
+            summaryTable("summary.csv", result),
+            eventsTable("run_times.csv", data.events(), e -> T1_METRICS.contains(e.getMetricCode()) || "M8".equals(e.getMetricCode())),
             suggestionsTable("ai_suggestions.csv", data.suggestions()),
-            coverageTable("analysis_coverage.csv", data.coverage()));
+            reviewsTable("finding_reviews.csv", data.reviews()),
+            coverageTable("diagnosis_coverage.csv", data.analysisCoverage()),
+            reviewSessionsTable("review_sessions.csv", data.reviewSessions()));
     }
 
-    /** Summary sheet plus one sheet per metric (M1 … M8). */
+    /**
+     * Summary sheet plus one sheet per recorded target (T1, T3 … T7). T2 is read live from the
+     * saved matrix, so it has no record sheet; its values are in the summary.
+     */
     public List<Table> sheetsFor(ValidationFilter filter) {
-        ValidationDataset data = summaryService.load(filter);
-        List<TeamValidationSummary> summaries = summaryService.summarize(filter, data);
-        List<Table> sheets = new ArrayList<>();
-        sheets.add(summaryTable("Summary", summaries));
-        for (MetricCode metric : MetricCode.values()) {
-            String name = metric.name() + " " + metric.label();
-            sheets.add(switch (metric) {
-                case M1, M2, M3, M6, M8 -> eventsTable(name, data.events(),
-                    e -> metric.name().equals(e.getMetricCode()));
-                case M4 -> sessionsTable(name, data.stageSessions());
-                case M5 -> suggestionsTable(name, data.suggestions());
-                case M7 -> coverageTable(name, data.coverage());
-            });
-        }
-        return sheets;
+        MeasurableTargetsService.Dataset data = targetsService.load(filter);
+        MeasurableTargetsService.Result result = targetsService.summarize(filter, data);
+        return List.of(
+            summaryTable("Summary", result),
+            eventsTable("T1 Run times", data.events(), e -> T1_METRICS.contains(e.getMetricCode())),
+            suggestionsTable("T3 AI suggestions", data.suggestions()),
+            reviewsTable("T4 Finding reviews", data.reviews()),
+            coverageTable("T5 Diagnosis coverage", data.analysisCoverage()),
+            reviewSessionsTable("T6 Review sessions", data.reviewSessions()),
+            eventsTable("T7 Export times", data.events(), e -> "M8".equals(e.getMetricCode())));
     }
 
-    Table summaryTable(String name, List<TeamValidationSummary> summaries) {
-        List<String> headers = new ArrayList<>(List.of("team_id"));
-        for (String metric : TIMED_SUMMARY_METRICS) {
-            String m = metric.toLowerCase(Locale.ROOT);
-            headers.addAll(List.of(m + "_count", m + "_median_s", m + "_max_s", m + "_pct_within_target", m + "_met"));
-        }
-        headers.addAll(List.of("m5_suggestions", "m5_accepted", "m5_edited", "m5_rejected", "m5_pending",
-            "m5_acceptance_rate", "m5_met", "m7_runs", "m7_gaps_counted", "m7_gaps_with_both",
-            "m7_coverage_pct", "m7_met"));
+    private static final List<String> SUMMARY_HEADERS = List.of("team_id",
+        "t1_runs", "t1_latest_s", "t1_avg_s", "t1_max_s", "t1_over_limit", "t1_failed", "t1_met",
+        "t2_goal_coverage_pct", "t2_goals", "t2_active_stages", "t2_covered_cells", "t2_total_cells", "t2_met",
+        "t3_acceptance_rate", "t3_accepted", "t3_edited", "t3_rejected", "t3_met",
+        "t4_precision_pct", "t4_confirmed", "t4_dismissed", "t4_unreviewed", "t4_met",
+        "t5_diagnosis_coverage_pct", "t5_gaps_with_both", "t5_gaps", "t5_latest_run_pct", "t5_met",
+        "t6_sessions", "t6_latest_min", "t6_avg_min", "t6_max_min", "t6_over_limit", "t6_met",
+        "t7_exports", "t7_latest_s", "t7_avg_s", "t7_max_s", "t7_over_limit", "t7_failed", "t7_met");
 
+    /** One row per team; with more than one team, an "All teams" row pools them. */
+    Table summaryTable(String name, MeasurableTargetsService.Result result) {
         List<List<Object>> rows = new ArrayList<>();
-        for (TeamValidationSummary team : summaries) {
-            List<Object> row = new ArrayList<>();
-            row.add(team.teamId());
-            for (String metric : TIMED_SUMMARY_METRICS) {
-                MetricSummary m = team.metric(metric);
-                row.add(m.getCount());
-                row.add(seconds(m.getMedianMs()));
-                row.add(seconds(m.getMaxMs()));
-                row.add(m.getPctWithinTarget());
-                row.add(m.getTargetMet());
-            }
-            MetricSummary m5 = team.metric("M5");
-            row.addAll(Arrays.asList(m5.getCount(), m5.getAccepted(), m5.getEdited(), m5.getRejected(),
-                m5.getPending(), m5.getAcceptanceRate(), m5.getTargetMet()));
-            MetricSummary m7 = team.metric("M7");
-            row.addAll(Arrays.asList(m7.getCount(), m7.getGapsCounted(), m7.getGapsWithBoth(),
-                m7.getCoveragePct(), m7.getTargetMet()));
-            rows.add(row);
-        }
-        return new Table(name, headers, rows);
+        result.teams().forEach(team -> rows.add(summaryRow(team)));
+        if (result.teams().size() > 1) rows.add(summaryRow(result.overall()));
+        return new Table(name, SUMMARY_HEADERS, rows);
+    }
+
+    private static List<Object> summaryRow(TeamTargets team) {
+        List<Object> row = new ArrayList<>();
+        row.add(team.teamId());
+        TargetSummary t1 = team.target(MeasurableTargetsCalculator.T1);
+        row.addAll(Arrays.asList(t1.getCount(), seconds(t1.getLatestMs()), seconds(t1.getAverageMs()),
+            seconds(t1.getMaxMs()), t1.getOverLimit(), t1.getFailed(), t1.getTargetMet()));
+        TargetSummary t2 = team.target(MeasurableTargetsCalculator.T2);
+        row.addAll(Arrays.asList(t2.getValuePct(), t2.getCount(), t2.getDetails().get("activeStages"),
+            t2.getDetails().get("coveredCells"), t2.getDetails().get("totalCells"), t2.getTargetMet()));
+        TargetSummary t3 = team.target(MeasurableTargetsCalculator.T3);
+        row.addAll(Arrays.asList(t3.getValuePct(), t3.getDetails().get("accepted"), t3.getDetails().get("edited"),
+            t3.getDetails().get("rejected"), t3.getTargetMet()));
+        TargetSummary t4 = team.target(MeasurableTargetsCalculator.T4);
+        row.addAll(Arrays.asList(t4.getValuePct(), t4.getDetails().get("confirmed"), t4.getDetails().get("dismissed"),
+            t4.getDetails().get("unreviewed"), t4.getTargetMet()));
+        TargetSummary t5 = team.target(MeasurableTargetsCalculator.T5);
+        row.addAll(Arrays.asList(t5.getValuePct(), t5.getDetails().get("gapsWithBoth"),
+            t5.getDetails().get("gapsDetected"), t5.getDetails().get("latestRunPct"), t5.getTargetMet()));
+        TargetSummary t6 = team.target(MeasurableTargetsCalculator.T6);
+        row.addAll(Arrays.asList(t6.getCount(), minutes(t6.getLatestMs()), minutes(t6.getAverageMs()),
+            minutes(t6.getMaxMs()), t6.getOverLimit(), t6.getTargetMet()));
+        TargetSummary t7 = team.target(MeasurableTargetsCalculator.T7);
+        row.addAll(Arrays.asList(t7.getCount(), seconds(t7.getLatestMs()), seconds(t7.getAverageMs()),
+            seconds(t7.getMaxMs()), t7.getOverLimit(), t7.getFailed(), t7.getTargetMet()));
+        return row;
+    }
+
+    /** Every decision ever made, undone ones included; reviewer emails are never exported. */
+    Table reviewsTable(String name, List<FindingReview> reviews) {
+        List<List<Object>> rows = reviews.stream().map(r -> Arrays.<Object>asList(
+            r.getId(), r.getTeamId(), r.getFingerprint(), r.getFindingId(), r.getAnalysisRunId(), r.getGoalId(),
+            r.getDocTypeFrom(), r.getDocTypeTo(), r.getSeverity(), r.getDescription(), r.getDecision(),
+            r.getReason(), r.getReviewerUserId(), r.getReviewerRole(), r.isTeacher(), r.getDecidedAt(),
+            r.getRevokedAt(), r.getRevokedByUserId())).toList();
+        return new Table(name, REVIEW_HEADERS, rows);
+    }
+
+    Table reviewSessionsTable(String name, List<ReviewSession> sessions) {
+        List<List<Object>> rows = sessions.stream().map(s -> Arrays.<Object>asList(
+            s.getId(), s.getTeamId(), s.getTeacherUserId(), s.getStartedAt(), s.getLastActivityAt(),
+            s.getEndedAt(), s.getEndReason(), s.getDurationMs())).toList();
+        return new Table(name, REVIEW_SESSION_HEADERS, rows);
     }
 
     Table eventsTable(String name, List<ValidationEvent> events, Predicate<ValidationEvent> include) {
@@ -138,13 +169,6 @@ public class ValidationExportService {
             e.getExportFormat(), e.getAnalysisRunId(), e.getStartedAt(), e.getEndedAt(), e.getDurationMs(),
             e.getStatus(), e.getErrorMessage(), e.getItemCount(), e.getCreatedAt())).toList();
         return new Table(name, EVENT_HEADERS, rows);
-    }
-
-    Table sessionsTable(String name, List<StageSession> sessions) {
-        List<List<Object>> rows = sessions.stream().map(s -> Arrays.<Object>asList(
-            s.getId(), s.getTeamId(), s.getStage(), s.getStartedAt(), s.getFinalizedAt(), s.getWallClockMs(),
-            s.getActiveMs(), s.getFinalizedBy(), s.getLinksSaved(), s.getUnmappedSourcesAtFinalize())).toList();
-        return new Table(name, SESSION_HEADERS, rows);
     }
 
     Table suggestionsTable(String name, List<MappingSuggestion> suggestions) {
@@ -163,12 +187,18 @@ public class ValidationExportService {
         List<List<Object>> rows = coverage.stream().map(c -> Arrays.<Object>asList(
             c.getId(), c.getAnalysisRunId(), c.getTeamId(), c.getGapsDetected(), c.getGapsProvisional(),
             c.getGapsWithExplanation(), c.getGapsWithRecommendation(), c.getGapsWithBoth(),
-            c.getGenerationFailures(), c.getRecommendationStatus(), c.getCreatedAt())).toList();
+            c.getGenerationFailures(), c.getRecommendationStatus(),
+            MeasurableTargetsCalculator.diagnosisCoverage(c), c.getCreatedAt())).toList();
         return new Table(name, COVERAGE_HEADERS, rows);
     }
 
     private Instant instant(LocalDateTime local) {
         return local == null ? null : local.atZone(serverZone).toInstant();
+    }
+
+    /** Minutes with two decimals. */
+    private static Double minutes(Long ms) {
+        return ms == null ? null : Math.round(ms / 600.0) / 100.0;
     }
 
     /** Seconds with two decimals (23 ms → 0.02), so short runs never read as zero. */

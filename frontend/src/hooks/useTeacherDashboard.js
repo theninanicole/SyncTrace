@@ -8,6 +8,7 @@ import {
   fetchClassRoster,
   fetchHistoryItem,
   fetchTeacherHistory,
+  fetchEvaluatedFileIds,
   fetchTeacherSettings,
   fetchTeacherSubmissions,
   fetchPromptTemplates,
@@ -186,6 +187,8 @@ export function useTeacherDashboard(showToast) {
           loadHistory().catch(() => {});
         }
         if (payload.eventType === 'UPDATE') {
+          // A deleted report can leave its file with no evaluation at all.
+          if (payload.new.is_deleted) loadEvaluatedFileIds();
           setHistoryLogs((prev) =>
             prev.map((log) => {
               if (log.id === payload.new.id) {
@@ -197,6 +200,7 @@ export function useTeacherDashboard(showToast) {
           );
         }
         if (payload.eventType === 'DELETE') {
+          loadEvaluatedFileIds();
           setHistoryLogs((prev) => prev.filter((log) => log.id !== payload.old.id));
         }
       })
@@ -265,7 +269,19 @@ export function useTeacherDashboard(showToast) {
     }
   }
 
+  // Every evaluated file, all time. The history list above is paged (latest 25), so on its own
+  // it marks older evaluated submissions as never analyzed ("Run AI Analysis").
+  const [evaluatedFileIds, setEvaluatedFileIds] = useState(() => new Set());
+
+  async function loadEvaluatedFileIds() {
+    try {
+      const ids = await fetchEvaluatedFileIds();
+      setEvaluatedFileIds(new Set(Array.isArray(ids) ? ids : []));
+    } catch { /* keep the last known list; the history list still marks recent ones */ }
+  }
+
   async function loadHistory(fileId = null, requestedLimit = 25) {
+    loadEvaluatedFileIds();
     try {
       setLoadingHistory(true);
       setError('');
@@ -319,8 +335,8 @@ export function useTeacherDashboard(showToast) {
   };
 
   const analyzedFileIds = useMemo(
-    () => new Set([...historyLogs.map((h) => h.fileId), ...evaluatedThisSession]),
-    [historyLogs, evaluatedThisSession],
+    () => new Set([...evaluatedFileIds, ...historyLogs.map((h) => h.fileId), ...evaluatedThisSession]),
+    [evaluatedFileIds, historyLogs, evaluatedThisSession],
   );
 
   /**
@@ -577,6 +593,7 @@ export function useTeacherDashboard(showToast) {
       });
       if (idsToDelete.length) {
         setHistoryLogs((prev) => prev.filter((log) => !idsToDelete.includes(log.id)));
+        loadEvaluatedFileIds();
       }
       showToast('Trash cleared.', 'success');
     } catch (err) { showToast(`Failed to empty trash: ${err.message}`, 'error'); }

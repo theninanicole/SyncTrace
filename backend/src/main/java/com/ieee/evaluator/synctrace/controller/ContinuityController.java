@@ -13,6 +13,7 @@ import com.ieee.evaluator.synctrace.service.SyncTraceAccessGuard;
 import com.ieee.evaluator.synctrace.service.TeamAnalysisLock;
 import com.ieee.evaluator.synctrace.validation.model.ValidationEvent;
 import com.ieee.evaluator.synctrace.validation.model.ValidationOperation;
+import com.ieee.evaluator.synctrace.validation.service.FindingReviewService;
 import com.ieee.evaluator.synctrace.validation.service.ValidationContext;
 import com.ieee.evaluator.synctrace.validation.service.ValidationRecorder;
 import com.ieee.evaluator.synctrace.validation.service.ValidationTiming;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 
 @RestController
@@ -67,6 +69,26 @@ public class ContinuityController {
         this.validationRecorder = validationRecorder;
     }
 
+    private FindingReviewService reviewService;
+
+    @Autowired(required = false)
+    void setFindingReviewService(FindingReviewService reviewService) {
+        this.reviewService = reviewService;
+    }
+
+    /** REQ-309: every finding records the analysis run that produced it. */
+    private List<ContinuityFinding> tagRun(List<ContinuityFinding> findings, String analysisRunId) {
+        if (findings == null || findings.isEmpty()) return findings;
+        findings.forEach(finding -> finding.setAnalysisRunId(analysisRunId));
+        return findingRepository.saveAll(findings);
+    }
+
+    /** Attaches each finding's Confirm / Dismiss state (decisions carry forward across runs). */
+    private List<ContinuityFinding> withReviews(List<ContinuityFinding> findings, String teamCode) {
+        if (reviewService == null) return findings;
+        return reviewService.attach(findings, teamCode, accessGuard.currentUserId());
+    }
+
     private void recordCoverage(String teamCode, String analysisRunId, String status) {
         if (validationRecorder != null) validationRecorder.recordCoverage(teamCode, analysisRunId, status);
     }
@@ -100,9 +122,11 @@ public class ContinuityController {
             }
 
             // Recorded under M6 as ALIGNMENT, but not counted toward the M6 target.
+            String analysisRunId = runId(payload.get("analysisRunId"));
             List<ContinuityFinding> findings = validationTiming.time(ValidationOperation.ALIGNMENT,
-                ValidationContext.forTeam(teamCode).analysisRunId(runId(payload.get("analysisRunId"))),
+                ValidationContext.forTeam(teamCode).analysisRunId(analysisRunId),
                 () -> alignmentService.analyzeAlignment(teamCode, model, sessionId), List::size);
+            findings = withReviews(tagRun(findings, analysisRunId), teamCode);
 
             return ResponseEntity.ok(Map.of("findings", findings, "count", findings.size()));
         } catch (SyncTraceAccessGuard.AccessDeniedException e) {
@@ -126,10 +150,12 @@ public class ContinuityController {
             // overlapping runs can't both insert and leave duplicate findings.
             final String scopedTeam = teamCode;
             // M6 step 1: includes waiting for the team's analysis lock.
+            String analysisRunId = runId(payload.get("analysisRunId"));
             List<ContinuityFinding> findings = validationTiming.time(ValidationOperation.GAP_DETECTION,
-                    ValidationContext.forTeam(scopedTeam).analysisRunId(runId(payload.get("analysisRunId"))),
+                    ValidationContext.forTeam(scopedTeam).analysisRunId(analysisRunId),
                     () -> analysisLock.run(scopedTeam, () -> gapDetectionService.detectGaps(scopedTeam, goalId)),
                     List::size);
+            findings = withReviews(tagRun(findings, analysisRunId), scopedTeam);
 
             return ResponseEntity.ok(Map.of("findings", findings, "count", findings.size()));
         } catch (SyncTraceAccessGuard.AccessDeniedException e) {
@@ -181,12 +207,82 @@ public class ContinuityController {
     public ResponseEntity<?> getFindings(@PathVariable String teamCode) {
         teamCode = scopedTeamCode(teamCode);
         try {
-            List<ContinuityFinding> findings = findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(teamCode.trim());
+            List<ContinuityFinding> findings = withReviews(
+                findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(teamCode.trim()), teamCode.trim());
             return ResponseEntity.ok(Map.of("findings", findings, "count", findings.size()));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("error", "Failed to fetch findings: " + e.getMessage()));
         }
+    }
+
+    // ── REQ-309: Confirm / Dismiss a finding ────────────────────────────────
+
+    /**
+     * Marks a finding CONFIRMED or DISMISSED (optional reason for a dismissal). Teachers may review
+     * any team's findings; students only their own team's. The latest decision is final either way.
+     */
+    @PostMapping("/findings/{findingId}/review")
+    public ResponseEntity<?> reviewFinding(@PathVariable Long findingId, @RequestBody Map<String, Object> payload) {
+        ContinuityFinding finding = scopedFinding(findingId);
+        if (finding == null) return findingNotFound();
+        Object decision = payload.get("decision");
+        Object reason = payload.get("reason");
+        try {
+            reviewService.decide(finding, decision == null ? null : String.valueOf(decision),
+                reason == null ? null : String.valueOf(reason), reviewer());
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+        teamChanged(finding.getTeamCode());
+        return ResponseEntity.ok(reviewedFinding(finding));
+    }
+
+    /** Undoes the gap's current decision, whoever made it. */
+    @DeleteMapping("/findings/{findingId}/review")
+    public ResponseEntity<?> undoFindingReview(@PathVariable Long findingId) {
+        ContinuityFinding finding = scopedFinding(findingId);
+        if (finding == null) return findingNotFound();
+        reviewService.undo(finding, reviewer());
+        teamChanged(finding.getTeamCode());
+        return ResponseEntity.ok(reviewedFinding(finding));
+    }
+
+    /** The finding, if the caller's team scope allows it; a student asking for another team's gets 403. */
+    private ContinuityFinding scopedFinding(Long findingId) {
+        if (reviewService == null) throw new IllegalStateException("Finding reviews are unavailable.");
+        ContinuityFinding finding = findingRepository.findById(findingId).orElse(null);
+        // Checked before revealing whether the finding exists for students.
+        if (accessGuard.isStudent()) {
+            String ownTeam = scopedTeamCode(null);
+            if (finding == null || finding.getTeamCode() == null || !ownTeam.trim().equalsIgnoreCase(finding.getTeamCode().trim())) {
+                throw new SyncTraceAccessGuard.AccessDeniedException("You can only review your own team's findings.");
+            }
+        } else {
+            scopedTeamCode(finding == null ? null : finding.getTeamCode());
+        }
+        return finding;
+    }
+
+    private static ResponseEntity<?> findingNotFound() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Finding not found. Re-run the analysis and try again."));
+    }
+
+    private FindingReviewService.Reviewer reviewer() {
+        return new FindingReviewService.Reviewer(accessGuard.isStudent() ? "STUDENT" : "TEACHER",
+            accessGuard.currentUserId(), accessGuard.currentUserEmail());
+    }
+
+    private Map<String, Object> reviewedFinding(ContinuityFinding finding) {
+        withReviews(List.of(finding), finding.getTeamCode());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("findingId", finding.getId());
+        body.put("review", finding.getReview());
+        return body;
+    }
+
+    private void teamChanged(String teamCode) {
+        if (validationRecorder != null) validationRecorder.teamChanged(teamCode);
     }
 
     @GetMapping("/analysis-status/{teamCode}")

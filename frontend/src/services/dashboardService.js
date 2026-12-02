@@ -44,6 +44,13 @@ export async function fetchTeacherHistory(fileId = null, limit = 25) {
   return response.json();
 }
 
+/** Every file with at least one evaluation (all time), for the "Re-Evaluate" label. */
+export async function fetchEvaluatedFileIds() {
+  const response = await fetch(`${API_BASE_URL}/ai/history/evaluated-file-ids`);
+  if (!response.ok) throw new Error('Failed to fetch evaluated files.');
+  return response.json();
+}
+
 export async function fetchTeacherSettings() {
   return getSystemSettings();
 }

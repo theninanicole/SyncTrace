@@ -14,6 +14,8 @@ function TraceabilityResults({
   analysisStatus = null,
   issuesEmptyMessage = 'Run AI Analysis to detect continuity gaps.',
   readOnly = false,
+  onReviewIssue,
+  onUndoIssueReview,
 }) {
   const enrichedRows = useMemo(
     () => rows.map((row) => ({
@@ -54,6 +56,8 @@ function TraceabilityResults({
               selectedIssue={selectedIssue}
               onSelectIssue={(issue) => setSelectedIssueId(issue.id)}
               issuesEmptyMessage={issuesEmptyMessage}
+              onReviewIssue={onReviewIssue}
+              onUndoIssueReview={onUndoIssueReview}
             />
           )}
         </>

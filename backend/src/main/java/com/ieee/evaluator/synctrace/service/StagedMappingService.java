@@ -33,6 +33,21 @@ public class StagedMappingService {
         new Stage("SDD_IMPLEMENTATION", "SDD", "IMPLEMENTATION")
     );
 
+    /**
+     * Stages whose source is a SMART Goal: Proposal → SRS, and the stages that follow the SRS,
+     * which students map per goal (G3 → SD-09) with the goal's SRS components as a guide.
+     */
+    public static final Set<String> GOAL_SOURCE_STAGES = Set.of("PROPOSAL_SRS", "SRS_SDD", "SRS_STD", "SRS_SPMP");
+
+    public static boolean takesGoalSource(Stage stage) {
+        return GOAL_SOURCE_STAGES.contains(stage.key());
+    }
+
+    /** Whether this link's sourceId is a SmartGoal id (as opposed to a component id). */
+    public static boolean goalSourced(StagedTraceMapping m) {
+        return "PROPOSAL_SRS".equals(m.getStage()) || StagedTraceMapping.SOURCE_GOAL.equals(m.getSourceKind());
+    }
+
     public record NewMapping(String stage, Long sourceId, Long targetId) {}
 
     public record SyncResult(int linkCount, int added, int removed, boolean analysisCleared) {}
@@ -105,6 +120,7 @@ public class StagedMappingService {
                 row.setStage(stage.key());
                 row.setSourceId(requested.sourceId());
                 row.setTargetId(requested.targetId());
+                if (takesGoalSource(stage)) row.setSourceKind(StagedTraceMapping.SOURCE_GOAL);
                 row.setCreatedBy(createdBy);
                 row.setCreatedAt(LocalDateTime.now());
                 row.setOrigin(origin);
@@ -179,10 +195,10 @@ public class StagedMappingService {
         for (StagedTraceMapping m : chain) {
             Stage stage = STAGES.stream().filter(s -> s.key().equals(m.getStage())).findFirst().orElse(null);
             if (stage == null) continue;
-            for (Long goalId : resolveGoalIds(m.getSourceId(), stage, chain)) {
+            for (Long goalId : resolveGoalIds(m, chain)) {
                 if (!teamGoalIds.contains(goalId)) continue;
                 links.add(List.of(goalId, m.getTargetId()));
-                if (!"PROPOSAL".equals(stage.sourceType())) links.add(List.of(goalId, m.getSourceId()));
+                if (!goalSourced(m)) links.add(List.of(goalId, m.getSourceId()));
             }
 
         }
@@ -200,10 +216,10 @@ public class StagedMappingService {
                 case AI_EDITED -> GoalComponentMapping.MappingSource.AI_EDITED;
                 default -> GoalComponentMapping.MappingSource.MANUAL;
             };
-            for (Long goalId : resolveGoalIds(m.getSourceId(), stage, chain)) {
+            for (Long goalId : resolveGoalIds(m, chain)) {
                 if (!teamGoalIds.contains(goalId)) continue;
                 origins.put(List.of(goalId, m.getTargetId()), source);
-                if (!"PROPOSAL".equals(stage.sourceType())) {
+                if (!goalSourced(m)) {
                     origins.putIfAbsent(List.of(goalId, m.getSourceId()), source);
                 }
             }
@@ -211,19 +227,74 @@ public class StagedMappingService {
         return origins;
     }
 
-    /** Walks a source back through earlier stages to the goal(s) it originates from. */
-    private static Set<Long> resolveGoalIds(Long sourceId, Stage stage, List<StagedTraceMapping> chain) {
-        if ("PROPOSAL".equals(stage.sourceType())) return Set.of(sourceId);
+    /**
+     * The goal(s) a link belongs to: its own source when that is a goal, otherwise every goal
+     * the source component was linked from in the stage that produced it (SD-09 in
+     * SDD_IMPLEMENTATION → the goals of the SRS_SDD links that target SD-09).
+     */
+    static Set<Long> resolveGoalIds(StagedTraceMapping link, List<StagedTraceMapping> chain) {
+        if (goalSourced(link)) return Set.of(link.getSourceId());
+        Stage stage = STAGES.stream().filter(s -> s.key().equals(link.getStage())).findFirst().orElse(null);
+        if (stage == null) return Set.of();
         Set<Long> goalIds = new HashSet<>();
         for (Stage preceding : STAGES) {
             if (!preceding.targetType().equals(stage.sourceType())) continue;
             for (StagedTraceMapping m : chain) {
-                if (m.getStage().equals(preceding.key()) && m.getTargetId().equals(sourceId)) {
-                    goalIds.addAll(resolveGoalIds(m.getSourceId(), preceding, chain));
+                if (m.getStage().equals(preceding.key()) && m.getTargetId().equals(link.getSourceId()) && m != link) {
+                    goalIds.addAll(resolveGoalIds(m, chain));
                 }
             }
         }
         return goalIds;
+    }
+
+    /**
+     * One-time conversion for links saved before SRS → SDD / STD / SPMP were mapped per goal:
+     * each "SRS component → target" link becomes "goal → target" for every goal the SRS
+     * component was mapped to in Proposal → SRS, keeping its origin, author and time. A link
+     * whose SRS component belongs to no goal traced to nothing and is dropped. Idempotent.
+     *
+     * @return how many old links were converted
+     */
+    @Transactional
+    public int convertLegacyGoalStageLinks() {
+        List<StagedTraceMapping> all = stagedRepository.findAll();
+        List<StagedTraceMapping> legacy = all.stream()
+            .filter(m -> GOAL_SOURCE_STAGES.contains(m.getStage()) && !"PROPOSAL_SRS".equals(m.getStage()))
+            .filter(m -> !StagedTraceMapping.SOURCE_GOAL.equals(m.getSourceKind()))
+            .toList();
+        if (legacy.isEmpty()) return 0;
+
+        Map<String, Set<Long>> goalsBySrs = new HashMap<>(); // team|srsId -> goal ids
+        Set<String> existing = new HashSet<>();
+        for (StagedTraceMapping m : all) {
+            String team = m.getTeamCode().toUpperCase(Locale.ROOT);
+            if ("PROPOSAL_SRS".equals(m.getStage())) {
+                goalsBySrs.computeIfAbsent(team + "|" + m.getTargetId(), k -> new LinkedHashSet<>()).add(m.getSourceId());
+            }
+            if (StagedTraceMapping.SOURCE_GOAL.equals(m.getSourceKind())) {
+                existing.add(team + "|" + key(m.getStage(), m.getSourceId(), m.getTargetId()));
+            }
+        }
+
+        for (StagedTraceMapping old : legacy) {
+            String team = old.getTeamCode().toUpperCase(Locale.ROOT);
+            for (Long goalId : goalsBySrs.getOrDefault(team + "|" + old.getSourceId(), Set.of())) {
+                if (!existing.add(team + "|" + key(old.getStage(), goalId, old.getTargetId()))) continue;
+                StagedTraceMapping row = new StagedTraceMapping();
+                row.setTeamCode(old.getTeamCode());
+                row.setStage(old.getStage());
+                row.setSourceId(goalId);
+                row.setTargetId(old.getTargetId());
+                row.setSourceKind(StagedTraceMapping.SOURCE_GOAL);
+                row.setCreatedBy(old.getCreatedBy());
+                row.setCreatedAt(old.getCreatedAt());
+                row.setOrigin(old.getOrigin());
+                stagedRepository.save(row);
+            }
+        }
+        stagedRepository.deleteAll(legacy);
+        return legacy.size();
     }
 
     private Stage stageFor(String key) {
@@ -232,7 +303,7 @@ public class StagedMappingService {
     }
 
     private void validateSource(Stage stage, Long sourceId, String teamCode, boolean restrictToTeam) {
-        if (!"PROPOSAL".equals(stage.sourceType())) {
+        if (!takesGoalSource(stage)) {
             validateComponent(sourceId, stage.sourceType(), teamCode, restrictToTeam);
             return;
         }

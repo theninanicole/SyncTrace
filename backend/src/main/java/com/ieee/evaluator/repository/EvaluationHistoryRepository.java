@@ -25,6 +25,23 @@ public interface EvaluationHistoryRepository extends JpaRepository<EvaluationHis
            "ORDER BY h.evaluatedAt DESC")
     Page<EvaluationHistorySummaryDTO> findSummaries(@Param("fileId") String fileId, Pageable pageable);
 
+    /**
+     * Every non-deleted evaluation of one team's documents, newest first. Submissions carry the
+     * team code in their file name (e.g. "[SRS] 2026-SEM1-IT01-01 …"), so callers no longer have
+     * to page through every team's history to find their own.
+     */
+    @Query("SELECT new com.ieee.evaluator.model.EvaluationHistorySummaryDTO(" +
+           "h.id, h.fileId, h.fileName, h.modelUsed, h.evaluatedAt, h.isSent, h.version, h.evaluationResult) " +
+           "FROM EvaluationHistory h " +
+           "WHERE h.isDeleted = false " +
+           "AND LOWER(h.fileName) LIKE LOWER(CONCAT('%', :teamCode, '%')) " +
+           "ORDER BY h.evaluatedAt DESC")
+    List<EvaluationHistorySummaryDTO> findSummariesForTeam(@Param("teamCode") String teamCode);
+
+    /** Drive file ids with at least one non-deleted evaluation, over all time. */
+    @Query("SELECT DISTINCT h.fileId FROM EvaluationHistory h WHERE h.isDeleted = false AND h.fileId IS NOT NULL")
+    List<String> findEvaluatedFileIds();
+
     default List<EvaluationHistorySummaryDTO> findAllSummaries() {
         return findSummaries(null, Pageable.unpaged()).getContent();
     }

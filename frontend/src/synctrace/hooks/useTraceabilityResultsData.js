@@ -7,6 +7,8 @@ import {
   getContinuitySummary,
   getDiagnosticRecommendations,
   getLatestMappingActivity,
+  reviewContinuityFinding,
+  undoContinuityFindingReview,
 } from '../api';
 import {
   DOC_TYPES,
@@ -115,11 +117,17 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       DOC_TYPES.forEach((dt) => {
         cells[dt] = [...mappedById.values()].filter((component) => component.docType === dt);
       });
+      // REQ-309: a dismissed gap was judged a false positive, so it no longer fails the row.
+      // Confirmed and not-yet-reviewed gaps still count.
       const validationIssues = [];
+      const dismissedIssues = [];
       const memberGoalIdSet = new Set(memberGoalIds);
       currentFindings
         .filter((finding) => memberGoalIdSet.has(finding.goalId))
-        .forEach((finding) => validationIssues.push(finding.description));
+        .forEach((finding) => {
+          if (finding.review?.status === 'DISMISSED') dismissedIssues.push(finding.description);
+          else validationIssues.push(finding.description);
+        });
       return {
         goalId: cluster.id,
         memberGoalIds,
@@ -131,6 +139,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
         cells,
         aligned: validationIssues.length === 0,
         validationIssues,
+        dismissedIssues,
         createdAt: cluster.primary.createdAt,
       };
     });
@@ -165,9 +174,44 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     [currentFindings, currentRecommendations, goalCodeById],
   );
 
+  // REQ-309: Confirm / Dismiss. The server answers with the gap's new review state, which is
+  // applied to every current finding of the same gap.
+  // Readiness is computed on the server and ignores dismissed gaps, so reload it after a review.
+  const applyReview = useCallback((findingId, review) => {
+    setAiFindings((current) => current.map((f) => (f.id === findingId ? { ...f, review } : f)));
+    if (includeSummary && teamCode) {
+      const requestId = requestIdRef.current;
+      getContinuitySummary(teamCode)
+        .then((data) => { if (requestId === requestIdRef.current) setSummary(data); })
+        .catch(() => { /* keep the previous summary */ });
+    }
+  }, [includeSummary, teamCode]);
+
+  const reviewIssue = useCallback(async (issue, decision, reason) => {
+    try {
+      const { review } = await reviewContinuityFinding(issue.findingId, decision, reason);
+      applyReview(issue.findingId, review);
+      showToast?.(decision === 'CONFIRMED' ? 'Gap confirmed.' : 'Gap dismissed.', 'success');
+    } catch (err) {
+      showToast?.(err.message, 'error');
+    }
+  }, [applyReview, showToast]);
+
+  const undoIssueReview = useCallback(async (issue) => {
+    try {
+      const { review } = await undoContinuityFindingReview(issue.findingId);
+      applyReview(issue.findingId, review);
+      showToast?.('Review undone.', 'success');
+    } catch (err) {
+      showToast?.(err.message, 'error');
+    }
+  }, [applyReview, showToast]);
+
   return {
     goals,
     componentsByGoal,
+    reviewIssue,
+    undoIssueReview,
     loading,
     rows,
     activeDocTypes,

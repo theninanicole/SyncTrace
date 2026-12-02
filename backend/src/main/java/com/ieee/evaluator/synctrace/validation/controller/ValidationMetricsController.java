@@ -38,11 +38,13 @@ public class ValidationMetricsController {
     private final ValidationRecorder recorder;
     private final ValidationProperties properties;
     private final SubmissionSyncService submissionSyncService;
+    private final MeasurableTargetsService targetsService;
 
     public ValidationMetricsController(SyncTraceAccessGuard accessGuard, ValidationSummaryService summaryService,
             ValidationExportService exportService, ValidationSessionRepository sessionRepository,
             ValidationRecorder recorder, ValidationProperties properties,
-            SubmissionSyncService submissionSyncService) {
+            SubmissionSyncService submissionSyncService, MeasurableTargetsService targetsService) {
+        this.targetsService = targetsService;
         this.accessGuard = accessGuard;
         this.summaryService = summaryService;
         this.exportService = exportService;
@@ -112,9 +114,10 @@ public class ValidationMetricsController {
             "to", filter.to().toString(),
             "label", filter.label()));
         body.put("targets", properties.targets());
-        ValidationDataset data = summaryService.load(filter);
-        body.put("teams", summaryService.summarize(filter, data));
-        body.put("overall", summaryService.overall(data));
+        // REQ-408: the seven measurable SMART Goal targets, per team and pooled.
+        MeasurableTargetsService.Result result = targetsService.summarize(filter);
+        body.put("teams", result.teams());
+        body.put("overall", result.overall());
         return ResponseEntity.ok(body);
     }
 
@@ -195,6 +198,35 @@ public class ValidationMetricsController {
         boolean visible = !"hidden".equalsIgnoreCase(text(payload.get("state")));
         recorder.heartbeat(teamCode, stageCode, visible);
         return ResponseEntity.noContent().build();
+    }
+
+    // ── T6 teacher review sessions (REQ-407; teachers only, through the team-scope guard) ──
+
+    /**
+     * The teacher's Traceability Results page for a team reports it is open ({@code event: beat},
+     * with {@code idleMs} since the last interaction) or that the review ended ({@code event: end},
+     * {@code reason}: left, team_switch, export or idle).
+     */
+    @PostMapping("/review-heartbeat")
+    public ResponseEntity<?> reviewHeartbeat(@RequestBody Map<String, Object> payload) {
+        accessGuard.requireTeacher();
+        String teamCode = accessGuard.resolveEffectiveTeamCode(text(payload.get("teamCode")));
+        if (teamCode == null || teamCode.isBlank()) throw new IllegalArgumentException("teamCode is required");
+        // Sessions are keyed by user id, never by email (exports must not carry emails); a token
+        // without one is not recorded.
+        String teacherId = accessGuard.currentUserId();
+        long idleMs = 0;
+        Object idle = payload.get("idleMs");
+        if (idle instanceof Number n) idleMs = Math.max(0, n.longValue());
+        boolean end = "end".equalsIgnoreCase(text(payload.get("event")));
+        if (teacherId != null && end) {
+            recorder.reviewEnded(teamCode, teacherId, text(payload.get("reason")), idleMs);
+        } else if (teacherId != null) {
+            recorder.reviewHeartbeat(teamCode, teacherId, idleMs);
+        }
+        return ResponseEntity.ok(Map.of(
+            "heartbeatIntervalMs", properties.review().heartbeatIntervalMs(),
+            "idleCutoffMs", properties.review().idleCutoffMs()));
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────

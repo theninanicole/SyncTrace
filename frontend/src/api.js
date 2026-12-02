@@ -55,8 +55,10 @@ export const analyzeDocumentWithAI = async (fileId, fileName, model, customInstr
 /**
  * AI: Fetches the evaluation history from Supabase
  */
-export const getEvaluationHistory = async () => {
-    const response = await fetch(`${API_BASE_URL}/ai/history`);
+// With a team code: every evaluation of that team's documents (not just the latest 25 overall).
+export const getEvaluationHistory = async (teamCode) => {
+    const query = teamCode ? `?teamCode=${encodeURIComponent(teamCode)}` : '';
+    const response = await fetch(`${API_BASE_URL}/ai/history${query}`);
     if (!response.ok) throw new Error('Failed to fetch history.');
     return await response.json();
 };

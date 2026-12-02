@@ -5,6 +5,7 @@ import { useToast } from '../../../hooks/useToast';
 import { useSelectedTeam } from '../../hooks/useSelectedTeam';
 import { useTraceabilityResultsData } from '../../hooks/useTraceabilityResultsData';
 import { useAiContinuityAnalysis } from '../../hooks/useAiContinuityAnalysis';
+import { useReviewSession } from '../../hooks/useReviewSession';
 import TraceabilityResults from '../../components/common/TraceabilityResults';
 import ComponentDetailModal from '../../components/teacher/ComponentDetailModal';
 import ExportReportButton from '../../components/common/ExportReportButton';
@@ -26,7 +27,11 @@ function TraceabilityResultsPage({ onNavigate }) {
     setAiFindings,
     setAiRecommendations,
     refresh: loadResults,
+    reviewIssue,
+    undoIssueReview,
   } = useTraceabilityResultsData(selectedTeam, { showToast });
+  // REQ-407: time the teacher spends monitoring and reviewing this team (invisible).
+  const { endForExport } = useReviewSession(selectedTeam);
 
   const {
     running: runningAiAnalysis,
@@ -49,7 +54,7 @@ function TraceabilityResultsPage({ onNavigate }) {
             >
               {runningAiAnalysis ? 'Analyzing...' : 'Run AI Analysis'}
             </button>
-            <ExportReportButton showToast={showToast} teamCode={selectedTeam} />
+            <ExportReportButton showToast={showToast} teamCode={selectedTeam} onExported={endForExport} />
           </div>
         }
       />
@@ -113,6 +118,8 @@ function TraceabilityResultsPage({ onNavigate }) {
         })}
         aiIssues={aiIssues}
         analysisStatus={analysisStatus}
+        onReviewIssue={reviewIssue}
+        onUndoIssueReview={undoIssueReview}
       />
 
       <ComponentDetailModal
