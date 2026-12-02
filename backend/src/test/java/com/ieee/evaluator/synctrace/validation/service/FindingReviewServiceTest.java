@@ -24,12 +24,6 @@ class FindingReviewServiceTest {
     private final List<FindingReview> store = new ArrayList<>();
     private FindingReviewService service;
 
-    private static final FindingReviewService.Reviewer TEACHER =
-        new FindingReviewService.Reviewer("TEACHER", "uuid-t", "t@example.edu");
-    private static final FindingReviewService.Reviewer STUDENT =
-        new FindingReviewService.Reviewer("STUDENT", "uuid-s", "s@example.edu");
-    private static final FindingReviewService.Reviewer OTHER_STUDENT =
-        new FindingReviewService.Reviewer("STUDENT", "uuid-s2", "s2@example.edu");
 
     @BeforeEach
     void setUp() {
@@ -71,68 +65,66 @@ class FindingReviewServiceTest {
 
     @Test
     void aDecisionCarriesForwardToTheSameGapInALaterRun() {
-        service.decide(finding(1, "run-1"), "confirmed", null, TEACHER);
+        service.decide(finding(1, "run-1"), "confirmed", null);
 
         ContinuityFinding rerun = finding(42, "run-2"); // regenerated with a new id
-        service.attach(List.of(rerun), "TEAM-A", "uuid-t");
+        service.attach(List.of(rerun), "TEAM-A");
 
         assertEquals("CONFIRMED", review(rerun).get("status"));
         Map<String, Object> decision = (Map<String, Object>) review(rerun).get("decision");
         assertEquals(true, decision.get("carriedForward"));
         assertEquals("run-1", decision.get("analysisRunId"));
-        assertEquals(true, decision.get("byYou"));
         assertEquals("run-1", store.get(0).getAnalysisRunId(), "the decision records its run");
     }
 
     @Test
     void aDifferentGapIsNotAffected() {
-        service.decide(finding(1, "run-1"), "CONFIRMED", null, TEACHER);
+        service.decide(finding(1, "run-1"), "CONFIRMED", null);
         ContinuityFinding other = finding(2, "run-1");
         other.setDescription("UC-02 has no test case.");
-        service.attach(List.of(other), "TEAM-A", null);
+        service.attach(List.of(other), "TEAM-A");
         assertEquals("UNREVIEWED", review(other).get("status"));
     }
 
     @Test
     void aStudentDecisionIsFinalWithoutTeacherVerification() {
         ContinuityFinding f = finding(1, "run-1");
-        service.decide(f, "DISMISSED", "  Covered by TC-04 ", STUDENT);
-        service.attach(List.of(f), "TEAM-A", "uuid-t");
+        service.decide(f, "DISMISSED", "  Covered by TC-04 ");
+        service.attach(List.of(f), "TEAM-A");
         assertEquals("DISMISSED", review(f).get("status"));
         assertEquals("Covered by TC-04", store.get(0).getReason());
-        assertEquals("STUDENT", store.get(0).getReviewerRole());
     }
 
     @Test
     void aNewDecisionReplacesTheCurrentOneWhoeverMadeItAndKeepsHistory() {
         ContinuityFinding f = finding(1, "run-1");
-        service.decide(f, "DISMISSED", "false alarm", TEACHER);
-        service.decide(f, "CONFIRMED", "ignored for confirmations", STUDENT);
+        service.decide(f, "DISMISSED", "false alarm");
+        service.decide(f, "CONFIRMED", "ignored for confirmations");
 
         assertEquals(2, store.size());
         assertNotNull(store.get(0).getRevokedAt(), "the student's decision replaced the teacher's");
         assertNull(store.get(1).getRevokedAt());
         assertNull(store.get(1).getReason(), "a reason is only kept for dismissals");
-        service.attach(List.of(f), "TEAM-A", null);
+        service.attach(List.of(f), "TEAM-A");
         assertEquals("CONFIRMED", review(f).get("status"));
     }
 
     @Test
     void anyoneCanUndoTheCurrentDecisionWithoutDeletingIt() {
         ContinuityFinding f = finding(1, "run-1");
-        service.decide(f, "CONFIRMED", null, TEACHER);
+        service.decide(f, "CONFIRMED", null);
 
-        assertTrue(service.undo(f, OTHER_STUDENT), "a teammate can undo the teacher's decision");
+        assertTrue(service.undo(f), "anyone can undo the current decision");
         assertNotNull(store.get(0).getRevokedAt());
-        assertFalse(service.undo(f, TEACHER), "nothing left to undo");
+        assertFalse(service.undo(f), "nothing left to undo");
         assertEquals(1, store.size(), "nothing is deleted");
-        service.attach(List.of(f), "TEAM-A", null);
+        service.attach(List.of(f), "TEAM-A");
         assertEquals("UNREVIEWED", review(f).get("status"));
     }
 
     @Test
     void anUnknownDecisionIsRejected() {
-        assertThrows(IllegalArgumentException.class, () -> service.decide(finding(1, "r"), "MAYBE", null, TEACHER));
+        assertThrows(IllegalArgumentException.class, () -> service.decide(finding(1, "r"), "MAYBE", null));
         assertTrue(store.isEmpty());
     }
 }

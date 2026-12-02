@@ -36,7 +36,7 @@ class FindingReviewAccessTest {
     void setUp() {
         findingRepository = mock(ContinuityFindingRepository.class);
         reviewService = mock(FindingReviewService.class);
-        when(reviewService.attach(anyList(), any(), any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(reviewService.attach(anyList(), any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(findingRepository.findById(1L)).thenReturn(Optional.of(finding(1L, "TEAM-A")));
         when(findingRepository.findById(2L)).thenReturn(Optional.of(finding(2L, "TEAM-B")));
         when(findingRepository.findById(99L)).thenReturn(Optional.empty());
@@ -76,8 +76,8 @@ class FindingReviewAccessTest {
         mvc.perform(post(REVIEW, 2).contentType(MediaType.APPLICATION_JSON).content(CONFIRM))
             .andExpect(status().isForbidden());
         mvc.perform(delete(REVIEW, 2)).andExpect(status().isForbidden());
-        verify(reviewService, never()).decide(any(), any(), any(), any());
-        verify(reviewService, never()).undo(any(), any());
+        verify(reviewService, never()).decide(any(), any(), any());
+        verify(reviewService, never()).undo(any());
     }
 
     @Test
@@ -95,14 +95,13 @@ class FindingReviewAccessTest {
     }
 
     @Test
-    void aStudentCanReviewTheirOwnTeamsFindingAsAStudent() throws Exception {
+    void aStudentCanReviewTheirOwnTeamsFinding() throws Exception {
         signIn("STUDENT", "team-a");
         mvc.perform(post(REVIEW, 1).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"decision\":\"DISMISSED\",\"reason\":\"Covered by TC-04\"}"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.findingId").value(1));
-        verify(reviewService).decide(any(ContinuityFinding.class), eq("DISMISSED"), eq("Covered by TC-04"),
-            argThat(reviewer -> "STUDENT".equals(reviewer.role()) && "uuid-STUDENT".equals(reviewer.userId())));
+        verify(reviewService).decide(any(ContinuityFinding.class), eq("DISMISSED"), eq("Covered by TC-04"));
     }
 
     @Test
@@ -111,9 +110,8 @@ class FindingReviewAccessTest {
         mvc.perform(post(REVIEW, 2).contentType(MediaType.APPLICATION_JSON).content(CONFIRM))
             .andExpect(status().isOk());
         mvc.perform(delete(REVIEW, 2)).andExpect(status().isOk());
-        verify(reviewService).decide(any(ContinuityFinding.class), eq("CONFIRMED"), isNull(),
-            argThat(FindingReviewService.Reviewer::isTeacher));
-        verify(reviewService).undo(any(ContinuityFinding.class), argThat(FindingReviewService.Reviewer::isTeacher));
+        verify(reviewService).decide(any(ContinuityFinding.class), eq("CONFIRMED"), isNull());
+        verify(reviewService).undo(any(ContinuityFinding.class));
     }
 
     @Test
@@ -121,7 +119,7 @@ class FindingReviewAccessTest {
         signIn("TEACHER", null);
         mvc.perform(post(REVIEW, 99).contentType(MediaType.APPLICATION_JSON).content(CONFIRM))
             .andExpect(status().isNotFound());
-        when(reviewService.decide(any(), eq("MAYBE"), any(), any()))
+        when(reviewService.decide(any(), eq("MAYBE"), any()))
             .thenThrow(new IllegalArgumentException("decision must be CONFIRMED or DISMISSED"));
         mvc.perform(post(REVIEW, 1).contentType(MediaType.APPLICATION_JSON).content("{\"decision\":\"MAYBE\"}"))
             .andExpect(status().isBadRequest());

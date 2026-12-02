@@ -79,9 +79,6 @@ class ValidationExportServiceTest {
         review.setTeamId("TEAM-A");
         review.setFingerprint("fp-1");
         review.setDecision(FindingReview.CONFIRMED);
-        review.setReviewerRole(FindingReview.TEACHER);
-        review.setReviewerUserId("uuid-teacher");
-        review.setReviewerEmail("teacher@example.edu");          // email: must never be exported
         review.setDecidedAt(Instant.parse("2026-11-25T01:20:00Z"));
         when(reviews.findAllByOrderByDecidedAtAscIdAsc()).thenReturn(List.of(review));
 
@@ -142,7 +139,7 @@ class ValidationExportServiceTest {
 
         assertTrue(files.get("ai_suggestions.csv").contains("proposal_srs"));
         assertTrue(files.get("ai_suggestions.csv").contains("uuid-3"));
-        assertTrue(files.get("finding_reviews.csv").contains("uuid-teacher"));
+        assertTrue(files.get("finding_reviews.csv").contains("fp-1"));
         assertTrue(files.get("review_sessions.csv").contains("360000"));
     }
 

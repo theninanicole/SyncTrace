@@ -20,13 +20,6 @@ import java.util.*;
 @Service
 public class FindingReviewService {
 
-    /** The caller, as far as reviews care. The role is recorded for history only. */
-    public record Reviewer(String role, String userId, String email) {
-        public boolean isTeacher() {
-            return FindingReview.TEACHER.equals(role);
-        }
-    }
-
     private static final int MAX_REASON = 500;
 
     private final FindingReviewRepository reviewRepository;
@@ -44,14 +37,14 @@ public class FindingReviewService {
 
     /** Records a decision; it replaces the gap's current decision, whoever made it. */
     @Transactional
-    public FindingReview decide(ContinuityFinding finding, String decision, String reason, Reviewer reviewer) {
+    public FindingReview decide(ContinuityFinding finding, String decision, String reason) {
         String normalized = decision == null ? "" : decision.trim().toUpperCase(Locale.ROOT);
         if (!FindingReview.CONFIRMED.equals(normalized) && !FindingReview.DISMISSED.equals(normalized)) {
             throw new IllegalArgumentException("decision must be CONFIRMED or DISMISSED");
         }
         Instant now = clock.instant();
         String fingerprint = FindingFingerprint.of(finding);
-        revokeActive(finding.getTeamCode(), fingerprint, reviewer, now);
+        revokeActive(finding.getTeamCode(), fingerprint, now);
 
         FindingReview review = new FindingReview();
         review.setTeamId(finding.getTeamCode());
@@ -69,25 +62,21 @@ public class FindingReviewService {
         if (FindingReview.DISMISSED.equals(normalized) && trimmedReason != null) {
             review.setReason(trimmedReason.length() > MAX_REASON ? trimmedReason.substring(0, MAX_REASON) : trimmedReason);
         }
-        review.setReviewerUserId(reviewer.userId());
-        review.setReviewerEmail(reviewer.email());
-        review.setReviewerRole(reviewer.isTeacher() ? FindingReview.TEACHER : FindingReview.STUDENT);
         review.setDecidedAt(now);
         return reviewRepository.save(review);
     }
 
     /** Undoes the gap's current decision, whoever made it. Returns false when there was nothing to undo. */
     @Transactional
-    public boolean undo(ContinuityFinding finding, Reviewer reviewer) {
-        return revokeActive(finding.getTeamCode(), FindingFingerprint.of(finding), reviewer, clock.instant()) > 0;
+    public boolean undo(ContinuityFinding finding) {
+        return revokeActive(finding.getTeamCode(), FindingFingerprint.of(finding), clock.instant()) > 0;
     }
 
-    private int revokeActive(String teamId, String fingerprint, Reviewer reviewer, Instant at) {
+    private int revokeActive(String teamId, String fingerprint, Instant at) {
         int revoked = 0;
         for (FindingReview review : reviewRepository.findByTeamIdIgnoreCaseAndFingerprintOrderByDecidedAtAscIdAsc(teamId, fingerprint)) {
             if (!review.isActive()) continue;
             review.setRevokedAt(at);
-            review.setRevokedByUserId(reviewer.userId());
             reviewRepository.save(review);
             revoked++;
         }
@@ -96,14 +85,14 @@ public class FindingReviewService {
 
     /** Sets {@code review} on each finding from the team's stored decisions (carried forward by fingerprint). */
     @Transactional(readOnly = true)
-    public List<ContinuityFinding> attach(List<ContinuityFinding> findings, String teamCode, String viewerUserId) {
+    public List<ContinuityFinding> attach(List<ContinuityFinding> findings, String teamCode) {
         if (findings == null || findings.isEmpty() || teamCode == null) return findings;
         List<FindingReview> reviews = reviewRepository.findByTeamIdIgnoreCaseOrderByDecidedAtAscIdAsc(teamCode.trim());
         Map<String, FindingReview> active = PrecisionCalculator.activeByGap(reviews);
         for (ContinuityFinding finding : findings) {
             String fingerprint = FindingFingerprint.of(finding);
             String key = PrecisionCalculator.gapKey(finding.getTeamCode(), fingerprint);
-            finding.setReview(view(finding, active.get(key), viewerUserId));
+            finding.setReview(view(finding, active.get(key)));
         }
         return findings;
     }
@@ -129,21 +118,18 @@ public class FindingReviewService {
         return dismissed;
     }
 
-    public Map<String, Object> view(ContinuityFinding finding, FindingReview decision, String viewerUserId) {
+    public Map<String, Object> view(ContinuityFinding finding, FindingReview decision) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("status", decision == null ? "UNREVIEWED" : decision.getDecision());
-        view.put("decision", decisionView(finding, decision, viewerUserId));
+        view.put("decision", decisionView(finding, decision));
         return view;
     }
 
-    private static Map<String, Object> decisionView(ContinuityFinding finding, FindingReview review, String viewerUserId) {
+    private static Map<String, Object> decisionView(ContinuityFinding finding, FindingReview review) {
         if (review == null) return null;
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("decision", review.getDecision());
         view.put("reason", review.getReason());
-        view.put("role", review.getReviewerRole());
-        view.put("reviewer", review.getReviewerEmail());
-        view.put("byYou", viewerUserId != null && viewerUserId.equals(review.getReviewerUserId()));
         view.put("decidedAt", review.getDecidedAt());
         view.put("analysisRunId", review.getAnalysisRunId());
         // Made on this gap in an earlier analysis run and carried forward to this finding.

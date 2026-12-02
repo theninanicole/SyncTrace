@@ -41,8 +41,7 @@ public class ValidationExportService {
         "gaps_with_both", "generation_failures", "recommendation_status", "diagnosis_coverage_pct", "created_at");
     private static final List<String> REVIEW_HEADERS = List.of("id", "team_id", "fingerprint", "finding_id",
         "analysis_run_id", "goal_id", "doc_type_from", "doc_type_to", "severity", "description", "decision",
-        "reason", "reviewer_user_id", "reviewer_role", "counts_toward_precision", "decided_at", "revoked_at",
-        "revoked_by_user_id");
+        "reason", "decided_at", "revoked_at");
     private static final List<String> REVIEW_SESSION_HEADERS = List.of("id", "team_id", "teacher_user_id",
         "started_at", "last_activity_at", "ended_at", "end_reason", "duration_ms");
 
@@ -146,13 +145,12 @@ public class ValidationExportService {
         return row;
     }
 
-    /** Every decision ever made, undone ones included; reviewer emails are never exported. */
+    /** Every decision ever made, undone ones included. */
     Table reviewsTable(String name, List<FindingReview> reviews) {
         List<List<Object>> rows = reviews.stream().map(r -> Arrays.<Object>asList(
             r.getId(), r.getTeamId(), r.getFingerprint(), r.getFindingId(), r.getAnalysisRunId(), r.getGoalId(),
             r.getDocTypeFrom(), r.getDocTypeTo(), r.getSeverity(), r.getDescription(), r.getDecision(),
-            r.getReason(), r.getReviewerUserId(), r.getReviewerRole(), r.isTeacher(), r.getDecidedAt(),
-            r.getRevokedAt(), r.getRevokedByUserId())).toList();
+            r.getReason(), r.getDecidedAt(), r.getRevokedAt())).toList();
         return new Table(name, REVIEW_HEADERS, rows);
     }
 

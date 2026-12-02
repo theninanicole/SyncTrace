@@ -15,13 +15,11 @@ class PrecisionCalculatorTest {
     private static final Instant T0 = Instant.parse("2026-11-25T01:00:00Z");
     private long nextId = 1;
 
-    private FindingReview review(String team, String fingerprint, String role, String decision, int minute) {
+    private FindingReview review(String team, String fingerprint, String decision, int minute) {
         FindingReview r = new FindingReview();
         r.setId(nextId++);
         r.setTeamId(team);
         r.setFingerprint(fingerprint);
-        r.setReviewerRole(role);
-        r.setReviewerUserId("uuid-" + role.toLowerCase());
         r.setDecision(decision);
         r.setDecidedAt(T0.plusSeconds(60L * minute));
         return r;
@@ -34,10 +32,10 @@ class PrecisionCalculatorTest {
     @Test
     void teacherAndStudentDecisionsBothCount() {
         List<FindingReview> reviews = List.of(
-            review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.CONFIRMED, 1),
-            review("TEAM-A", "g2", FindingReview.TEACHER, FindingReview.CONFIRMED, 2),
-            review("TEAM-A", "g3", FindingReview.STUDENT, FindingReview.CONFIRMED, 3),
-            review("TEAM-A", "g4", FindingReview.STUDENT, FindingReview.DISMISSED, 4));
+            review("TEAM-A", "g1", FindingReview.CONFIRMED, 1),
+            review("TEAM-A", "g2", FindingReview.CONFIRMED, 2),
+            review("TEAM-A", "g3", FindingReview.CONFIRMED, 3),
+            review("TEAM-A", "g4", FindingReview.DISMISSED, 4));
 
         PrecisionCalculator.Counts counts = PrecisionCalculator.compute(reviews, List.of(), at -> true);
 
@@ -49,7 +47,7 @@ class PrecisionCalculatorTest {
     @Test
     void unreviewedFindingsAreExcludedFromTheRatioButCounted() {
         List<FindingReview> reviews = List.of(
-            review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.CONFIRMED, 1));
+            review("TEAM-A", "g1", FindingReview.CONFIRMED, 1));
         List<String> current = List.of(gap("TEAM-A", "g1"), gap("TEAM-A", "g2"), gap("TEAM-A", "g3"));
 
         PrecisionCalculator.Counts counts = PrecisionCalculator.compute(reviews, current, at -> true);
@@ -60,7 +58,7 @@ class PrecisionCalculatorTest {
 
     @Test
     void theLatestDecisionOnAGapWinsWhoeverMadeIt() {
-        FindingReview student = review("TEAM-A", "g1", FindingReview.STUDENT, FindingReview.DISMISSED, 1);
+        FindingReview student = review("TEAM-A", "g1", FindingReview.DISMISSED, 1);
         List<FindingReview> reviews = new ArrayList<>(List.of(student));
         List<String> current = List.of(gap("TEAM-A", "g1"));
 
@@ -70,7 +68,7 @@ class PrecisionCalculatorTest {
 
         // A teacher changes it: the earlier decision is revoked, the gap counts once.
         student.setRevokedAt(T0.plusSeconds(120));
-        reviews.add(review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.CONFIRMED, 2));
+        reviews.add(review("TEAM-A", "g1", FindingReview.CONFIRMED, 2));
         PrecisionCalculator.Counts changed = PrecisionCalculator.compute(reviews, current, at -> true);
         assertEquals(1, changed.confirmed());
         assertEquals(0, changed.dismissed());
@@ -79,8 +77,8 @@ class PrecisionCalculatorTest {
 
     @Test
     void theLatestActiveDecisionWinsAndUndoRemovesIt() {
-        FindingReview first = review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.DISMISSED, 1);
-        FindingReview changed = review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.CONFIRMED, 2);
+        FindingReview first = review("TEAM-A", "g1", FindingReview.DISMISSED, 1);
+        FindingReview changed = review("TEAM-A", "g1", FindingReview.CONFIRMED, 2);
         PrecisionCalculator.Counts counts = PrecisionCalculator.compute(List.of(first, changed), List.of(), at -> true);
         assertEquals(1, counts.confirmed());
         assertEquals(0, counts.dismissed());
@@ -95,7 +93,7 @@ class PrecisionCalculatorTest {
     @Test
     void aGapReDetectedInLaterRunsCountsOnce() {
         // Same fingerprint reviewed once; the re-run regenerated it twice.
-        List<FindingReview> reviews = List.of(review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.CONFIRMED, 1));
+        List<FindingReview> reviews = List.of(review("TEAM-A", "g1", FindingReview.CONFIRMED, 1));
         PrecisionCalculator.Counts counts = PrecisionCalculator.compute(reviews,
             List.of(gap("TEAM-A", "g1"), gap("team-a", "g1")), at -> true);
         assertEquals(1, counts.confirmed());
@@ -105,8 +103,8 @@ class PrecisionCalculatorTest {
     @Test
     void teamsAreKeptApartAndTheWindowAppliesToTheDecisionTime() {
         List<FindingReview> reviews = List.of(
-            review("TEAM-A", "g1", FindingReview.TEACHER, FindingReview.CONFIRMED, 1),
-            review("TEAM-B", "g1", FindingReview.TEACHER, FindingReview.DISMISSED, 30));
+            review("TEAM-A", "g1", FindingReview.CONFIRMED, 1),
+            review("TEAM-B", "g1", FindingReview.DISMISSED, 30));
         PrecisionCalculator.Counts early = PrecisionCalculator.compute(reviews, List.of(),
             at -> at.isBefore(T0.plusSeconds(600)));
         assertEquals(1, early.confirmed());
