@@ -23,7 +23,10 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** The page's data is teacher-only, enforced by the server (a student gets 403 everywhere). */
+/**
+ * The metrics are developer-only, enforced by the server: only an account on the developer list
+ * reads them (teachers and students get 403). The recording heartbeats stay open to users.
+ */
 class ValidationMetricsAccessTest {
 
     private ValidationSummaryService summaryService;
@@ -47,7 +50,9 @@ class ValidationMetricsAccessTest {
         when(exportService.exportExcel(any())).thenReturn(new byte[] {80, 75});
         when(sessionRepository.existsById(anyLong())).thenReturn(true);
 
-        ValidationMetricsController controller = new ValidationMetricsController(new SyncTraceAccessGuard(),
+        SyncTraceAccessGuard guard = new SyncTraceAccessGuard();
+        guard.setDeveloperEmails(" Dev@Example.edu , other@example.edu");
+        ValidationMetricsController controller = new ValidationMetricsController(guard,
             summaryService, exportService, sessionRepository, recorder, ValidationProperties.defaults(),
             mock(SubmissionSyncService.class), targetsService);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -59,15 +64,18 @@ class ValidationMetricsAccessTest {
     }
 
     private static void signIn(String role, String groupCode) {
-        AuthenticatedUser user = new AuthenticatedUser("someone@example.edu", role, groupCode, "uuid-" + role);
+        signIn("someone@example.edu", role, groupCode);
+    }
+
+    private static void signIn(String email, String role, String groupCode) {
+        AuthenticatedUser user = new AuthenticatedUser(email, role, groupCode, "uuid-" + role);
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(user, null, List.of()));
     }
 
-    @Test
-    void studentsGet403OnEveryMetricsEndpoint() throws Exception {
-        signIn("STUDENT", "TEAM-S");
-        String base = "/api/synctrace/validation";
+    private void assertNoMetricsAccess() throws Exception {
+        String base = "/api/dev/metrics";
+        mvc.perform(get(base + "/access")).andExpect(status().isOk()).andExpect(jsonPath("$.developer").value(false));
 
         mvc.perform(get(base + "/summary")).andExpect(status().isForbidden());
         mvc.perform(get(base + "/summary").param("teamCodes", "TEAM-S")).andExpect(status().isForbidden());
@@ -80,33 +88,48 @@ class ValidationMetricsAccessTest {
                 .content("{\"name\":\"x\",\"startsAt\":\"2026-11-25T01:00:00Z\",\"endsAt\":\"2026-11-25T03:00:00Z\"}"))
             .andExpect(status().isForbidden());
         mvc.perform(delete(base + "/sessions/1")).andExpect(status().isForbidden());
-        // REQ-407: review sessions are teacher-only.
-        mvc.perform(post(base + "/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"teamCode\":\"TEAM-S\",\"event\":\"beat\",\"idleMs\":0}"))
-            .andExpect(status().isForbidden());
 
         verify(exportService, never()).exportZip(any());
         verify(exportService, never()).exportExcel(any());
         verify(summaryService, never()).summarize(any(ValidationFilter.class));
         verify(targetsService, never()).summarize(any(ValidationFilter.class));
-        verify(recorder, never()).reviewHeartbeat(any(), any(), anyLong());
         verify(sessionRepository, never()).save(any());
         verify(sessionRepository, never()).deleteById(any());
     }
 
     @Test
-    void teachersCanReadAndExport() throws Exception {
+    void studentsGet403OnEveryMetricsEndpoint() throws Exception {
+        signIn("STUDENT", "TEAM-S");
+        assertNoMetricsAccess();
+        // REQ-407: review sessions are recorded for teachers only.
+        mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"teamCode\":\"TEAM-S\",\"event\":\"beat\",\"idleMs\":0}"))
+            .andExpect(status().isForbidden());
+        verify(recorder, never()).reviewHeartbeat(any(), any(), anyLong());
+    }
+
+    @Test
+    void teachersWhoAreNotDevelopersGet403Too() throws Exception {
         signIn("TEACHER", null);
-        mvc.perform(get("/api/synctrace/validation/summary").param("teamCodes", "TEAM-A,TEAM-B"))
+        assertNoMetricsAccess();
+    }
+
+    @Test
+    void developersCanReadAndExport() throws Exception {
+        signIn("dev@EXAMPLE.edu", "TEACHER", null); // the list is matched case-insensitively
+        mvc.perform(get("/api/dev/metrics/access")).andExpect(status().isOk()).andExpect(jsonPath("$.developer").value(true));
+        mvc.perform(get("/api/dev/metrics/summary").param("teamCodes", "TEAM-A,TEAM-B"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.targets.m1MaxMs").value(30000));
-        mvc.perform(get("/api/synctrace/validation/export").param("format", "zip"))
+        mvc.perform(get("/api/dev/metrics/export").param("format", "zip"))
             .andExpect(status().isOk())
             .andExpect(content().contentType("application/zip"));
-        mvc.perform(get("/api/synctrace/validation/export").param("format", "xlsx"))
+        mvc.perform(get("/api/dev/metrics/export").param("format", "xlsx"))
             .andExpect(status().isOk());
-        mvc.perform(get("/api/synctrace/validation/export").param("format", "pdf"))
+        mvc.perform(get("/api/dev/metrics/export").param("format", "pdf"))
             .andExpect(status().isBadRequest());
+        // The old teacher path no longer serves metrics.
+        mvc.perform(get("/api/synctrace/validation/summary")).andExpect(status().isNotFound());
     }
 
     @Test

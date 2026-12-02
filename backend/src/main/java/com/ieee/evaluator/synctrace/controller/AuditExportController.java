@@ -49,7 +49,8 @@ public class AuditExportController {
                 ValidationContext.forTeam(effectiveTeamCode).exportFormat(normalizedFormat)
                     .notARunWhen(error -> error instanceof IllegalArgumentException),
                 // Teacher exports add the Measurable Targets section (REQ-408); student exports do not.
-                () -> auditExportService.exportAuditReport(effectiveTeamCode, normalizedFormat, !accessGuard.isStudent()),
+                // Measurable targets are developer-only (Metrics page), so no audit report includes them.
+                () -> auditExportService.exportAuditReport(effectiveTeamCode, normalizedFormat),
                 bytes -> bytes.length);
 
             MediaType mediaType = switch (normalizedFormat) {

@@ -52,7 +52,8 @@ import static org.mockito.Mockito.*;
  * <p>Opt-in (needs a database and network):
  * {@code SPRING_DATASOURCE_URL=... ./mvnw test -Dtest=ValidationMetricsEndToEndTest -De2e=true -De2e.out=/some/dir}
  */
-@SpringBootTest
+// The e2e teacher is also a developer, so it can read the (developer-only) metrics at the end.
+@SpringBootTest(properties = "synctrace.developer-emails=teacher@e2e.test")
 @EnabledIfSystemProperty(named = "e2e", matches = "true")
 class ValidationMetricsEndToEndTest {
 

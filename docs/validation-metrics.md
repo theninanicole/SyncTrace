@@ -1,6 +1,6 @@
 # Validation Metrics
 
-SyncTrace records the measurable outcomes from the Software Project Proposal (M1–M8) automatically, for every team, from the moment it's deployed. A teacher opens **SyncTrace → Metrics** to see each team's results against its targets, and exports everything in one click.
+SyncTrace records the measurable outcomes from the Software Project Proposal (M1–M8) automatically, for every team, from the moment it's deployed. The results are for SyncTrace developers only: a developer opens **`/synctrace/metrics`** (not linked in the sidebar) to see each team's results against its targets, and exports everything in one click. Developers are the accounts listed in `SYNCTRACE_DEVELOPER_EMAILS` (`synctrace.developer-emails`, comma-separated login emails); teachers and students get 403 from every metrics read endpoint.
 
 Recording is always on. Nothing has to be started before a validation session.
 
@@ -38,7 +38,7 @@ The Metrics page, the metric exports and the audit report's **Measurable Targets
 - Sessions are keyed by user id and recorded for teachers only.
 - Settings are under `synctrace.validation.review.*`. The T4 and T6 targets are `synctrace.validation.targets.precision-min-pct` and `review-max-ms`.
 
-**Audit report.** Teacher exports (PDF, JSON, CSV) add a *Measurable Targets* section with the team's all-time values, the same ones the Metrics page shows. Student exports leave it out, because the targets are research measurements.
+**Audit report.** No audit report (teacher or student) includes the measurable targets: they are developer data, read on the Metrics page and its exports.
 
 **Endpoints.**
 
@@ -47,7 +47,8 @@ The Metrics page, the metric exports and the audit report's **Measurable Targets
 | POST | `/api/synctrace/continuity/findings/{id}/review` `{decision, reason}` | teachers: any team; students: their own team (otherwise 403) |
 | DELETE | `/api/synctrace/continuity/findings/{id}/review` | same; undoes the gap's current decision, whoever made it |
 | POST | `/api/synctrace/validation/review-heartbeat` `{teamCode, event: beat\|end, idleMs, reason}` | teachers only |
-| GET | `/api/synctrace/validation/summary` | teachers only; now returns the targets per team and overall |
+| GET | `/api/dev/metrics/access` | any signed-in user; returns `{developer: true\|false}` |
+| GET | `/api/dev/metrics/summary` | developers only; returns the targets per team and overall |
 
 Migrations: `V2__measurable_targets.sql`, and `V3__drop_goal_coverage.sql`, which removes the goal-coverage snapshot table V2 created. T2 no longer needs it: it is computed from the saved matrix on demand.
 
@@ -143,7 +144,7 @@ Every AI suggestion is kept in `mapping_suggestions`, and nothing is deleted any
 
 Exports contain team codes and user IDs (Supabase user IDs) only, never names or emails. Text that a spreadsheet could execute as a formula is prefixed with `'`.
 
-**Direct API (teacher login required):** `GET /api/synctrace/validation/export?format=zip|xlsx&teamCodes=A,B&sessionId=1` or `&from=2026-11-25T01:00:00Z&to=2026-11-25T03:00:00Z`. Students get **403** from every `/api/synctrace/validation/*` endpoint except the heartbeat.
+**Direct API (developer login required):** `GET /api/dev/metrics/export?format=zip|xlsx&teamCodes=A,B&sessionId=1` or `&from=2026-11-25T01:00:00Z&to=2026-11-25T03:00:00Z`. Everyone else gets **403** from every `/api/dev/metrics/*` endpoint except `/access`. The recording heartbeats stay at `/api/synctrace/validation/stage-heartbeat` (all users) and `/review-heartbeat` (teachers).
 
 **Straight from the database:** the same data is in the tables named in §1. `validation_team_summary` holds each team's all-time summary, refreshed after every event.
 

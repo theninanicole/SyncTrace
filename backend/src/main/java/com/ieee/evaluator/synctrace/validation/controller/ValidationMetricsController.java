@@ -20,13 +20,19 @@ import java.time.format.DateTimeParseException;
 import java.util.*;
 
 /**
- * Validation Metrics. Every endpoint except the stage heartbeat is teacher-only, enforced here
- * on the server ({@link SyncTraceAccessGuard#requireTeacher()}), not just by hiding the page.
+ * Validation Metrics. Reading them ({@value #DEV}/…) is for SyncTrace developers only, enforced
+ * here on the server ({@link SyncTraceAccessGuard#requireDeveloper()}): an account whose email is
+ * on synctrace.developer-emails. The heartbeats ({@value #RECORD}/…) are how the app records the
+ * metrics while teachers and students work, so they stay open to them.
  */
 @Slf4j
 @RestController
-@RequestMapping("/api/synctrace/validation")
 public class ValidationMetricsController {
+
+    /** Developer-only read endpoints. */
+    static final String DEV = "/api/dev/metrics";
+    /** Recording endpoints the app calls for every user. */
+    static final String RECORD = "/api/synctrace/validation";
 
     private static final MediaType XLSX =
         MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -69,20 +75,26 @@ public class ValidationMetricsController {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
     }
 
-    // ── Read ────────────────────────────────────────────────────────────────
+    // ── Read (developers only) ──────────────────────────────────────────────
 
-    @GetMapping("/targets")
+    /** Lets the page show itself only to developers; never a 403. */
+    @GetMapping(DEV + "/access")
+    public ResponseEntity<?> access() {
+        return ResponseEntity.ok(Map.of("developer", accessGuard.isDeveloper()));
+    }
+
+    @GetMapping(DEV + "/targets")
     public ResponseEntity<?> targets() {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         return ResponseEntity.ok(Map.of(
             "targets", properties.targets(),
             "heartbeatIntervalMs", properties.heartbeatIntervalMs(),
             "idleGapMs", properties.idleGapMs()));
     }
 
-    @GetMapping("/teams")
+    @GetMapping(DEV + "/teams")
     public ResponseEntity<?> teams() {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         Map<String, String> teams = new TreeMap<>();
         try {
             for (TeamRepository team : submissionSyncService.getTeamRepositories()) {
@@ -99,13 +111,13 @@ public class ValidationMetricsController {
         return ResponseEntity.ok(new ArrayList<>(teams.values()));
     }
 
-    @GetMapping("/summary")
+    @GetMapping(DEV + "/summary")
     public ResponseEntity<?> summary(
             @RequestParam(required = false) String teamCodes,
             @RequestParam(required = false) Long sessionId,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to) {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         ValidationFilter filter = resolveFilter(teamCodes, sessionId, from, to);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("filter", Map.of(
@@ -121,14 +133,14 @@ public class ValidationMetricsController {
         return ResponseEntity.ok(body);
     }
 
-    @GetMapping("/export")
+    @GetMapping(DEV + "/export")
     public ResponseEntity<?> export(
             @RequestParam(defaultValue = "zip") String format,
             @RequestParam(required = false) String teamCodes,
             @RequestParam(required = false) Long sessionId,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to) throws Exception {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         String normalized = format.toLowerCase(Locale.ROOT);
         if (!normalized.equals("zip") && !normalized.equals("xlsx")) {
             throw new IllegalArgumentException("format must be zip or xlsx");
@@ -147,15 +159,15 @@ public class ValidationMetricsController {
 
     // ── Validation sessions (named windows for filtering) ───────────────────
 
-    @GetMapping("/sessions")
+    @GetMapping(DEV + "/sessions")
     public ResponseEntity<?> sessions() {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         return ResponseEntity.ok(sessionRepository.findAllByOrderByStartsAtDescIdDesc());
     }
 
-    @PostMapping("/sessions")
+    @PostMapping(DEV + "/sessions")
     public ResponseEntity<?> createSession(@RequestBody Map<String, Object> payload) {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         String name = text(payload.get("name"));
         if (name == null) throw new IllegalArgumentException("name is required");
         Instant startsAt = parseInstant(text(payload.get("startsAt")), "startsAt");
@@ -179,9 +191,9 @@ public class ValidationMetricsController {
         return ResponseEntity.ok(sessionRepository.save(session));
     }
 
-    @DeleteMapping("/sessions/{id}")
+    @DeleteMapping(DEV + "/sessions/{id}")
     public ResponseEntity<?> deleteSession(@PathVariable Long id) {
-        accessGuard.requireTeacher();
+        accessGuard.requireDeveloper();
         if (!sessionRepository.existsById(id)) throw new NoSuchElementException("Validation session not found.");
         sessionRepository.deleteById(id);
         return ResponseEntity.noContent().build();
@@ -189,7 +201,7 @@ public class ValidationMetricsController {
 
     // ── M4 heartbeat (students and teachers; scoped to the caller's team) ────
 
-    @PostMapping("/stage-heartbeat")
+    @PostMapping(RECORD + "/stage-heartbeat")
     public ResponseEntity<?> stageHeartbeat(@RequestBody Map<String, Object> payload) {
         String teamCode = accessGuard.resolveEffectiveTeamCode(text(payload.get("teamCode")));
         if (teamCode == null || teamCode.isBlank()) throw new IllegalArgumentException("teamCode is required");
@@ -207,7 +219,7 @@ public class ValidationMetricsController {
      * with {@code idleMs} since the last interaction) or that the review ended ({@code event: end},
      * {@code reason}: left, team_switch, export or idle).
      */
-    @PostMapping("/review-heartbeat")
+    @PostMapping(RECORD + "/review-heartbeat")
     public ResponseEntity<?> reviewHeartbeat(@RequestBody Map<String, Object> payload) {
         accessGuard.requireTeacher();
         String teamCode = accessGuard.resolveEffectiveTeamCode(text(payload.get("teamCode")));

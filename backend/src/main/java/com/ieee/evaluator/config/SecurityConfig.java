@@ -41,6 +41,9 @@ public class SecurityConfig {
                 // SyncTrace requires authentication; per-team/publication scoping happens in the controllers
                 .requestMatchers("/api/synctrace/**").authenticated()
 
+                // Developer tools (validation metrics): signed in, then the developer allowlist in the controller
+                .requestMatchers("/api/dev/**").authenticated()
+
                 // All other endpoints - unchanged
                 .anyRequest().permitAll()
             )

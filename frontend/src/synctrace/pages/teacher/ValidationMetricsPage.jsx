@@ -9,6 +9,7 @@ import {
   createValidationSession,
   deleteValidationSession,
   exportValidationMetrics,
+  getMetricsAccess,
   getValidationSessions,
   getValidationSummary,
 } from '../../api';
@@ -289,7 +290,7 @@ function NewSessionModal({ isOpen, onClose, onCreate, selectedTeams }) {
   );
 }
 
-function ValidationMetricsPage() {
+function ValidationMetricsContent() {
   const { toast, showToast, hideToast } = useToast();
   const [selectedTeams, setSelectedTeams] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -491,6 +492,33 @@ function ValidationMetricsPage() {
         onCreate={handleCreateSession}
         selectedTeams={selectedTeams}
       />
+    </div>
+  );
+}
+
+/**
+ * Validation metrics are for SyncTrace developers only. The page isn't linked anywhere; a
+ * developer opens /synctrace/metrics, and the server confirms the account is on the developer
+ * list (it also refuses every metrics request from anyone else).
+ */
+function ValidationMetricsPage() {
+  const [access, setAccess] = useState('checking'); // checking | developer | denied
+
+  useEffect(() => {
+    let cancelled = false;
+    getMetricsAccess()
+      .then((data) => { if (!cancelled) setAccess(data?.developer ? 'developer' : 'denied'); })
+      .catch(() => { if (!cancelled) setAccess('denied'); });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (access === 'developer') return <ValidationMetricsContent />;
+  return (
+    <div className="vm-root">
+      <PanelHeader title="Metrics" subtitle={access === 'checking' ? 'Checking access…' : undefined} />
+      {access === 'denied' && (
+        <p className="tm-muted">This page is only available to SyncTrace developers.</p>
+      )}
     </div>
   );
 }

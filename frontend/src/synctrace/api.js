@@ -487,13 +487,17 @@ function validationQuery({ teamCodes = [], sessionId = null, from = null, to = n
     return qs ? `?${qs}` : '';
 }
 
+// Reading validation metrics is developer-only (/api/dev/metrics); the heartbeats below record them.
 async function validationJson(path, options = {}) {
-    const response = await authorizedFetch(`${API_BASE_URL}/synctrace/validation${path}`, options);
+    const response = await authorizedFetch(`${API_BASE_URL}/dev/metrics${path}`, options);
     if (response.status === 204) return null;
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Validation metrics request failed.');
     return data;
 }
+
+/** { developer: boolean } for the signed-in account; never a 403. */
+export const getMetricsAccess = () => validationJson('/access');
 
 export const getValidationTeams = () => validationJson('/teams');
 
@@ -514,7 +518,7 @@ export const deleteValidationSession = (id) => validationJson(`/sessions/${encod
 /** Downloads the ZIP (summary.csv + raw CSVs) or the Excel workbook for the current filter. */
 export const exportValidationMetrics = async (format, filter) => {
     const response = await authorizedFetch(
-        `${API_BASE_URL}/synctrace/validation/export${validationQuery({ ...filter, format })}`,
+        `${API_BASE_URL}/dev/metrics/export${validationQuery({ ...filter, format })}`,
     );
     if (!response.ok) {
         const data = await response.json().catch(() => ({}));
