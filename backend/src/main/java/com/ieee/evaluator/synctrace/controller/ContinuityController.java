@@ -86,7 +86,7 @@ public class ContinuityController {
     /** Attaches each finding's Confirm / Dismiss state (decisions carry forward across runs). */
     private List<ContinuityFinding> withReviews(List<ContinuityFinding> findings, String teamCode) {
         if (reviewService == null) return findings;
-        return reviewService.attach(findings, teamCode, accessGuard.currentUserId());
+        return reviewService.attach(findings, teamCode);
     }
 
     private void recordCoverage(String teamCode, String analysisRunId, String status) {
@@ -230,7 +230,7 @@ public class ContinuityController {
         Object reason = payload.get("reason");
         try {
             reviewService.decide(finding, decision == null ? null : String.valueOf(decision),
-                reason == null ? null : String.valueOf(reason), reviewer());
+                reason == null ? null : String.valueOf(reason));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
@@ -243,7 +243,7 @@ public class ContinuityController {
     public ResponseEntity<?> undoFindingReview(@PathVariable Long findingId) {
         ContinuityFinding finding = scopedFinding(findingId);
         if (finding == null) return findingNotFound();
-        reviewService.undo(finding, reviewer());
+        reviewService.undo(finding);
         teamChanged(finding.getTeamCode());
         return ResponseEntity.ok(reviewedFinding(finding));
     }
@@ -266,11 +266,6 @@ public class ContinuityController {
 
     private static ResponseEntity<?> findingNotFound() {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Finding not found. Re-run the analysis and try again."));
-    }
-
-    private FindingReviewService.Reviewer reviewer() {
-        return new FindingReviewService.Reviewer(accessGuard.isStudent() ? "STUDENT" : "TEACHER",
-            accessGuard.currentUserId(), accessGuard.currentUserEmail());
     }
 
     private Map<String, Object> reviewedFinding(ContinuityFinding finding) {
