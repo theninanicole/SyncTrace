@@ -120,7 +120,7 @@ class ValidationMetricsAccessTest {
         mvc.perform(get("/api/dev/metrics/access")).andExpect(status().isOk()).andExpect(jsonPath("$.developer").value(true));
         mvc.perform(get("/api/dev/metrics/summary").param("teamCodes", "TEAM-A,TEAM-B"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.targets.m1MaxMs").value(30000));
+            .andExpect(jsonPath("$.targets.m1MaxMs").value(300000));
         mvc.perform(get("/api/dev/metrics/export").param("format", "zip"))
             .andExpect(status().isOk())
             .andExpect(content().contentType("application/zip"));

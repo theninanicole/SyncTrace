@@ -31,7 +31,7 @@ const PERIODS = [
 
 // The measurable SMART Goal targets (REQ-408).
 const TARGET_HINTS = {
-  T1: 'Server time of each SMART Goal extraction, component extraction (per document) and repository ingestion (per repository). Each run must succeed within 30 s.',
+  T1: 'Server time of each SMART Goal extraction, component extraction (per document) and repository ingestion (per repository). Each run must succeed within 5 minutes.',
   T2: 'Covered cells ÷ (goal rows × stages started) in the saved traceability matrix, as it is now. A stage counts once any goal maps a component to it, the same rule as the Results page.',
   T3: 'Accepted + edited ÷ (accepted + edited + rejected) AI-suggested links. Pending and stale suggestions are not in the rate.',
   T4: 'Confirmed ÷ (confirmed + dismissed) gaps, by teachers or students. Each gap counts once by its latest decision; decisions carry forward to re-runs. Unreviewed gaps are not counted.',

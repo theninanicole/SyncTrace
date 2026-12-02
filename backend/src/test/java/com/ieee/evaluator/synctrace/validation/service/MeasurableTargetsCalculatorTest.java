@@ -37,23 +37,23 @@ class MeasurableTargetsCalculatorTest {
         TargetSummary t1 = calculator.runTimes(List.of(
             event("M1", 12_000, ValidationEvent.SUCCESS, 1),
             event("M2", 4_000, ValidationEvent.SUCCESS, 2),
-            event("M3", 41_000, ValidationEvent.SUCCESS, 3),
+            event("M3", 310_000, ValidationEvent.SUCCESS, 3),
             event("M3", 8_000, ValidationEvent.SUCCESS, 4)));
 
         assertEquals(4, t1.getCount());
         assertEquals(8_000, t1.getLatestMs(), "latest by start time");
-        assertEquals(16_250, t1.getAverageMs());
-        assertEquals(41_000, t1.getMaxMs());
+        assertEquals(83_500, t1.getAverageMs());
+        assertEquals(310_000, t1.getMaxMs());
         assertEquals(1, t1.getOverLimit());
         assertEquals(75.0, t1.getPctWithinTarget());
-        assertEquals(Boolean.FALSE, t1.getTargetMet(), "each run must be within 30 s");
+        assertEquals(Boolean.FALSE, t1.getTargetMet(), "each run must be within 5 min");
 
         assertEquals(3, t1.getBreakdown().size());
         TargetSummary ingestion = t1.getBreakdown().get(2);
         assertEquals("M3", ingestion.getCode());
         assertEquals(2, ingestion.getCount());
         assertEquals(1, ingestion.getOverLimit());
-        assertEquals(24_500, ingestion.getAverageMs());
+        assertEquals(159_000, ingestion.getAverageMs());
     }
 
     @Test

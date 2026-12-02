@@ -63,7 +63,7 @@ public record ValidationProperties(Targets targets, long heartbeatIntervalMs, lo
 
     public ValidationProperties {
         if (targets == null) {
-            targets = new Targets(30_000, 30_000, 30_000, 900_000, 70, 60_000, 100, 10_000, 100, 85, 600_000, 90);
+            targets = new Targets(300_000, 300_000, 300_000, 900_000, 70, 60_000, 100, 10_000, 100, 85, 600_000, 90);
         }
         if (heartbeatIntervalMs <= 0) heartbeatIntervalMs = 30_000;
         if (idleGapMs <= 0) idleGapMs = 120_000;

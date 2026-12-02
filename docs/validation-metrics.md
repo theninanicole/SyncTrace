@@ -12,7 +12,7 @@ The Metrics page, the metric exports and the audit report's **Measurable Targets
 
 | Code | Target | Value | Source |
 |---|---|---|---|
-| T1 | Each retrieval, extraction or preprocessing run ≤ 30 s | latest, average and max run; runs over the limit | M1 + M2 (per document) + M3 (per repository) events |
+| T1 | Each retrieval, extraction or preprocessing run ≤ 5 min | latest, average and max run; runs over the limit | M1 + M2 (per document) + M3 (per repository) events |
 | T2 | SMART Goal coverage ≥ 90 % after user correction | covered cells ÷ (goal rows × stages started); a stage (document column) counts once any goal maps a component to it, the same rule as the Results page; a team that hasn't started any stage is left out (No data) and adds nothing to the All teams total | the saved matrix (goal mappings), as it is now; not limited by the date range |
 | T3 | ≥ 70 % of reviewed AI-suggested links accepted or edited | (accepted + edited) ÷ (accepted + edited + rejected) | `mapping_suggestions` (same rule as M5) |
 | T4 | Gap-detection precision ≥ 85 % | confirmed ÷ (confirmed + dismissed) | `continuity_finding_reviews` |
@@ -58,9 +58,9 @@ Migrations: `V2__measurable_targets.sql`, and `V3__drop_goal_coverage.sql`, whic
 
 | ID | Metric | Target | One measurement is… | Stored in |
 |----|--------|--------|---------------------|-----------|
-| M1 | SMART Goal extraction run time | ≤ 30 s per run | one *Extract goals* request | `validation_events` (`metric_code = 'M1'`) |
-| M2 | Component retrieval run time | ≤ 30 s per run | one *Extract components* from an IEEE Docs Evaluator report | `validation_events` (`M2`) |
-| M3 | GitHub repository preprocessing time | ≤ 30 s per repository | one repository ingestion (each repository separately in *Ingest all*) | `validation_events` (`M3`, `repository_id`) |
+| M1 | SMART Goal extraction run time | ≤ 5 min per run | one *Extract goals* request | `validation_events` (`metric_code = 'M1'`) |
+| M2 | Component retrieval run time | ≤ 5 min per run | one *Extract components* from an IEEE Docs Evaluator report | `validation_events` (`M2`) |
+| M3 | GitHub repository preprocessing time | ≤ 5 min per repository | one repository ingestion (each repository separately in *Ingest all*) | `validation_events` (`M3`, `repository_id`) |
 | M4 | Mapping stage finalization time | ≤ 15 min per stage | one stage session: from opening the stage until *Save Mapping* | `validation_stage_sessions` |
 | M5 | AI-suggested links accepted or edited | ≥ 70 % | every AI suggestion ever generated, with its decision | `mapping_suggestions` (view `ai_link_suggestions`) |
 | M6 | Continuity analysis run time | ≤ 60 s per run | one *Run analysis*: gap detection + diagnostic recommendations | `validation_events` (`M6`, grouped by `analysis_run_id`) |
@@ -71,7 +71,7 @@ Migrations: `V2__measurable_targets.sql`, and `V3__drop_goal_coverage.sql`, whic
 
 - **Timed metrics (M1, M2, M3, M6, M8)** report count, median, max and min over *every* recorded run.
   - A run is **within target** only if it succeeded *and* finished within the target. Failed and timed-out runs count as misses.
-  - **Met** means % within target ≥ `required-pct-within-target`, which defaults to 100 %, because "≤ 30 s per run" means every run.
+  - **Met** means % within target ≥ `required-pct-within-target`, which defaults to 100 %, because "≤ 5 min per run" means every run.
   - With no runs, the result is "No data", which is neither met nor not met.
 - **M4** uses **active time**; wall-clock time is shown next to it. It's reported for all stages together and per stage. Sessions that were opened but never finalized are counted as "not finalized" and not timed.
 - **M5 rate** = (accepted + edited) ÷ (accepted + edited + rejected by a user). Pending suggestions (still undecided, discarded, or replaced by a newer generation) and system rejections (the target component was deleted) are shown but are not part of the rate. Met = rate ≥ 70 %.

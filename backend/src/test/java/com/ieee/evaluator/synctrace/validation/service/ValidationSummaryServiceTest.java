@@ -84,10 +84,10 @@ class ValidationSummaryServiceTest {
     private TeamValidationSummary teamA() {
         String ok = ValidationEvent.SUCCESS;
         List<ValidationEvent> events = new ArrayList<>(List.of(
-            // M1: 10 s, 20 s, 40 s succeeded; 5 s failed
+            // M1: 10 s, 20 s, 310 s succeeded; 5 s failed
             event("TEAM-A", ValidationOperation.GOAL_EXTRACTION, 0, 10_000, ok, null),
             event("TEAM-A", ValidationOperation.GOAL_EXTRACTION, 100, 20_000, ok, null),
-            event("TEAM-A", ValidationOperation.GOAL_EXTRACTION, 200, 40_000, ok, null),
+            event("TEAM-A", ValidationOperation.GOAL_EXTRACTION, 200, 310_000, ok, null),
             event("team-a", ValidationOperation.GOAL_EXTRACTION, 300, 5_000, ValidationEvent.FAILED, null),
             // M2: 1 s, 2 s, 3 s
             event("TEAM-A", ValidationOperation.COMPONENT_RETRIEVAL, 0, 1_000, ok, null),
@@ -143,13 +143,13 @@ class ValidationSummaryServiceTest {
 
         MetricSummary m1 = team.metric("M1");
         assertEquals(4, m1.getCount());
-        assertEquals(15_000L, m1.getMedianMs());        // sorted 5,10,20,40 → (10+20)/2
-        assertEquals(40_000L, m1.getMaxMs());
+        assertEquals(15_000L, m1.getMedianMs());        // sorted 5,10,20,310 → (10+20)/2
+        assertEquals(310_000L, m1.getMaxMs());
         assertEquals(5_000L, m1.getMinMs());
         assertEquals(50.0, m1.getPctWithinTarget());    // 10 s and 20 s of 4 runs
         assertFalse(m1.getTargetMet());                 // needs 100 %
         assertEquals(1, m1.getFailed());
-        assertEquals(30_000.0, m1.getTarget());
+        assertEquals(300_000.0, m1.getTarget());
 
         MetricSummary m2 = team.metric("M2");
         assertEquals(2_000L, m2.getMedianMs());

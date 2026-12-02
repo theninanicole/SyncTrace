@@ -15,7 +15,7 @@ import java.util.function.Predicate;
  *
  * <table>
  *   <tr><th>Code</th><th>Target</th><th>Source</th></tr>
- *   <tr><td>T1</td><td>Each retrieval, extraction or preprocessing run ≤ 30 s</td><td>M1 + M2 + M3 events</td></tr>
+ *   <tr><td>T1</td><td>Each retrieval, extraction or preprocessing run ≤ 5 min</td><td>M1 + M2 + M3 events</td></tr>
  *   <tr><td>T2</td><td>SMART Goal coverage ≥ 90 % after user correction</td><td>the saved matrix, live</td></tr>
  *   <tr><td>T3</td><td>≥ 70 % of reviewed AI-suggested links accepted or edited</td><td>mapping_suggestions</td></tr>
  *   <tr><td>T4</td><td>Gap-detection precision ≥ 85 %</td><td>teacher finding reviews</td></tr>
