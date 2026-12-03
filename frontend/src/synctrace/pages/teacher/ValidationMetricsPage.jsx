@@ -32,7 +32,7 @@ const PERIODS = [
 // The measurable SMART Goal targets (REQ-408).
 const TARGET_HINTS = {
   T1: 'Server time of each SMART Goal extraction, component extraction (per document) and repository ingestion (per repository). Each run must succeed within 5 minutes.',
-  T2: 'Covered cells ÷ (goal rows × stages started) in the saved traceability matrix, as it is now. A stage counts once any goal maps a component to it, the same rule as the Results page.',
+  T2: 'Covered cells ÷ (goal rows × stages started), saved as a new version after every Analyze run. v1 is the first attempt; the value is the latest version, and a team is measured only once it has a v2 (a correction). Each version is labelled against the one before it, comparing only the stages that version had, so starting a new stage is not a step back.',
   T3: 'Accepted + edited ÷ (accepted + edited + rejected) AI-suggested links. Pending and stale suggestions are not in the rate.',
   T4: 'Confirmed ÷ (confirmed + dismissed) gaps, by teachers or students. Each gap counts once by its latest decision; decisions carry forward to re-runs. Unreviewed gaps are not counted.',
   T5: 'Detected gaps that received both a diagnostic explanation and a recommendation, over every analysis run that found a gap.',
@@ -76,10 +76,30 @@ function targetDetail(target) {
     case 'T1':
     case 'T7':
       return target.failed ? `${target.failed} failed` : '';
-    case 'T2':
-      return d.totalCells
-        ? `${d.coveredCells} of ${d.totalCells} cells · ${d.activeStages} stages started · ${d.fullyCoveredGoals} full · ${d.partialGoals} partial · ${d.unmappedGoals} unmapped`
-        : 'No saved matrix yet';
+    case 'T2': {
+      const plural = (n, word) => `${n} team${n === 1 ? '' : 's'} ${word}`;
+      // Teams without a score yet: mapping changed but not analyzed, or not updated since v1.
+      const waiting = [
+        d.awaitingAnalysisTeams ? plural(d.awaitingAnalysisTeams, 'updated the mapping · run Analyze to score it') : '',
+        d.uncorrectedTeams ? plural(d.uncorrectedTeams, 'not updated since v1') : '',
+      ].filter(Boolean);
+      if (!d.totalCells) {
+        if (!d.versions) return 'No analysis run yet';
+        if (d.teams <= 1) {
+          return d.awaitingAnalysisTeams
+            ? 'Mapping updated since the last analysis · run Analyze to see the new score'
+            : 'No score until the mapping is updated and analyzed (v2 or later)';
+        }
+        return waiting.join(' · ') || 'No score yet';
+      }
+      const parts = [
+        `${d.fullyCoveredGoals} of ${target.count} SMART goals fully covered · ${d.activeStages} stages started`,
+        `${d.partialGoals} partial · ${d.unmappedGoals} unmapped`,
+        `v1 ${formatPct(d.initialPct)} → now ${formatPct(d.latestOnInitialStagesPct)} on v1's stages`,
+      ];
+      if (d.teams > 1) parts.push(`${d.correctedTeams} of ${d.teams} teams scored`);
+      return [...parts, ...waiting].join(' · ');
+    }
     case 'T3':
       return `${d.accepted} accepted · ${d.edited} edited · ${d.rejected} rejected · ${d.pending} pending`;
     case 'T4':
@@ -111,9 +131,33 @@ function formatTeamsMet(tally) {
   return tally ? `${tally.met} of ${tally.measured}` : '—';
 }
 
+// Same badges as the IEEE evaluator's submission history.
+const VERSION_BADGE = {
+  IMPROVED: 'eval-status-badge eval-status-badge--improved',
+  WORSENED: 'eval-status-badge eval-status-badge--worsened',
+};
+
+/** T2: one team's coverage versions, oldest first, labelled like the IEEE submission history. */
+function CoverageVersions({ history }) {
+  if (!history?.length) return null;
+  return (
+    <ol className="vm-versions" aria-label="SMART Goal coverage versions">
+      {history.map((v) => (
+        <li key={v.version} className="vm-versions__item"
+          title={`${v.fullyCoveredGoals} of ${v.goals} SMART goals fully covered · ${v.activeStages} stages · ${new Date(v.createdAt).toLocaleString()}`}>
+          <span className="vm-versions__label">v{v.version}</span>
+          <span className="vm-num">{formatPct(v.pct)}</span>
+          <span className={VERSION_BADGE[v.status] || 'eval-status-badge eval-status-badge--same'}>{v.status}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function TargetRow({ target, overview, teamsMet, part = false }) {
   const timed = isTimed(target);
   const detail = part ? '' : targetDetail(target);
+  const history = !part && target.code === 'T2' ? target.details?.history : null;
   return (
     <tr className={part ? 'vm-row--part' : undefined}>
       <td>
@@ -124,6 +168,7 @@ function TargetRow({ target, overview, teamsMet, part = false }) {
             <span className="vm-metric-code">{target.code}</span> {target.label}
             <InfoHint text={TARGET_HINTS[target.code]} />
             {detail && <div className="vm-detail">{detail}</div>}
+            <CoverageVersions history={history} />
           </>
         )}
       </td>

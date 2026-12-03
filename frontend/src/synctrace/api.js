@@ -318,6 +318,14 @@ export const getContinuityFindings = async (teamCode) => {
     return data;
 };
 
+// T2: the team's SMART Goal coverage versions (one per Analyze run), oldest first.
+export const getCoverageVersions = async (teamCode) => {
+    const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/coverage-versions/${encodeURIComponent(teamCode)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Failed to load coverage versions.');
+    return data;
+};
+
 // REQ-309: Confirm / Dismiss a continuity gap finding. Returns { findingId, review }.
 export const reviewContinuityFinding = async (findingId, decision, reason) => {
     const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/findings/${findingId}/review`, {

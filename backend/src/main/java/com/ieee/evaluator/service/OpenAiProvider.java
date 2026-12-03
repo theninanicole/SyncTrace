@@ -85,6 +85,12 @@ public class OpenAiProvider implements AiProvider {
      */
     @Override
     public String complete(String prompt) throws Exception {
+        return completeWithImages(prompt, List.of(), List.of());
+    }
+
+    /** Raw chat completion with labeled images (e.g. diagrams of SyncTrace components). */
+    @Override
+    public String completeWithImages(String prompt, List<String> base64Images, List<String> labels) throws Exception {
         String apiKey = settingsService.getValueOrNull(KEY_API_KEY);
         String model  = settingsService.getValueOrNull(KEY_MODEL);
 
@@ -100,7 +106,7 @@ public class OpenAiProvider implements AiProvider {
         }
 
         try {
-            return callOpenAi(apiKey.trim(), model.trim(), prompt, List.of());
+            return callOpenAi(apiKey.trim(), model.trim(), prompt, base64Images, labels);
         } catch (HttpClientErrorException e) {
             String reason = handleHttpError(e, "OpenAI");
             // handleHttpError returns "EVALUATION ERROR: ..."; strip prefix for callers
@@ -138,7 +144,7 @@ public class OpenAiProvider implements AiProvider {
                 return OUT_OF_SCOPE_ERROR;
             }
 
-            return callOpenAi(apiKey.trim(), model.trim(), prompt, base64Images);
+            return callOpenAi(apiKey.trim(), model.trim(), prompt, base64Images, null);
         } catch (HttpClientErrorException e) {
             return handleHttpError(e, "OpenAI");
         } catch (Exception e) {
@@ -149,7 +155,10 @@ public class OpenAiProvider implements AiProvider {
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
-    private String callOpenAi(String apiKey, String model, String prompt, List<String> base64Images)
+    /**
+     * @param labels per-image labels; null means the images are pages of the evaluated document
+     */
+    private String callOpenAi(String apiKey, String model, String prompt, List<String> base64Images, List<String> labels)
             throws com.fasterxml.jackson.core.JsonProcessingException {
 
         HttpHeaders headers = new HttpHeaders();
@@ -165,15 +174,15 @@ public class OpenAiProvider implements AiProvider {
                 if (isBlank(image)) continue;
 
                 int pageNumber = i + 1;
-                contentParts.add(Map.of(
-                    "type", "text",
-                    "text", "[IMG-" + pageNumber + "] This is page " + pageNumber +
-                            " of the actual document. Use [IMG-" + pageNumber +
-                            "] to reference this page in your analysis."
-                ));
+                String caption = labels != null && i < labels.size() && !isBlank(labels.get(i))
+                    ? labels.get(i)
+                    : "[IMG-" + pageNumber + "] This is page " + pageNumber +
+                      " of the actual document. Use [IMG-" + pageNumber + "] to reference this page in your analysis.";
+                contentParts.add(Map.of("type", "text", "text", caption));
 
                 Map<String, Object> imageUrl = new HashMap<>();
-                imageUrl.put("url", "data:image/jpeg;base64," + image);
+                String data = image.startsWith("data:") ? image : "data:image/jpeg;base64," + image;
+                imageUrl.put("url", data);
                 contentParts.add(Map.of("type", "image_url", "image_url", imageUrl));
             }
         }

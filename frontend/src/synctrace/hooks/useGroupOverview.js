@@ -5,6 +5,7 @@ import {
   DOC_TYPES,
   clusterCategoryStatus,
   groupGoalsIntoClusters,
+  isStageComplete,
   resolveActiveDocTypes,
 } from '../constants';
 
@@ -95,7 +96,9 @@ export function useGroupOverview(showToast) {
           index: goal.index,
           description: goal.description,
           docTypeStatus: goal.docTypeStatus,
-          coveredCount: activeDocTypes.filter((docType) => goal.docTypeStatus[docType]).length,
+          coveredCount: activeDocTypes.filter((docType) => isStageComplete(
+            goal.components.filter((c) => c.docType === docType), docType,
+          )).length,
         }));
         const totalCells = scoredGoals.length * activeDocTypes.length;
         const coveredCount = scoredGoals.reduce((sum, g) => sum + g.coveredCount, 0);

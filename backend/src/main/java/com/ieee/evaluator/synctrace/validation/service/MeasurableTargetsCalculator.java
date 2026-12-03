@@ -1,7 +1,9 @@
 package com.ieee.evaluator.synctrace.validation.service;
 
+import com.ieee.evaluator.synctrace.model.ContinuityFinding;
 import com.ieee.evaluator.synctrace.model.MappingSuggestion;
 import com.ieee.evaluator.synctrace.model.TraceComponent.DocType;
+import com.ieee.evaluator.synctrace.service.TraceabilityClusterService;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
 import com.ieee.evaluator.synctrace.validation.model.*;
@@ -16,7 +18,7 @@ import java.util.function.Predicate;
  * <table>
  *   <tr><th>Code</th><th>Target</th><th>Source</th></tr>
  *   <tr><td>T1</td><td>Each retrieval, extraction or preprocessing run ≤ 5 min</td><td>M1 + M2 + M3 events</td></tr>
- *   <tr><td>T2</td><td>SMART Goal coverage ≥ 90 % after user correction</td><td>the saved matrix, live</td></tr>
+ *   <tr><td>T2</td><td>SMART Goal coverage ≥ 90 % after user correction</td><td>coverage versions (one per Analyze run)</td></tr>
  *   <tr><td>T3</td><td>≥ 70 % of reviewed AI-suggested links accepted or edited</td><td>mapping_suggestions</td></tr>
  *   <tr><td>T4</td><td>Gap-detection precision ≥ 85 %</td><td>teacher finding reviews</td></tr>
  *   <tr><td>T5</td><td>100 % of gaps have an explanation and a recommendation</td><td>M7 coverage per run</td></tr>
@@ -27,8 +29,9 @@ import java.util.function.Predicate;
  * Timed targets: a run is within target only if it succeeded and took at most the limit; Met
  * means at least {@code required-pct-within-target} % of runs were within (100 % by default, as
  * the targets say "each run"). Rate targets: Met when the rate reaches the target. No data → null.
- * T2 is computed from the team's saved matrix as it is now (not from recorded events), with the
- * stage coverage rule the Results page uses; see {@link GoalCoverage}.
+ * T2 reads the team's coverage versions: a snapshot of the saved matrix after every team-wide
+ * Analyze run, by the stage coverage rule the Results page uses ({@link GoalCoverage}). Only
+ * teams with a correction (v2 or later) are measured; see {@link CoverageHistory}.
  */
 public final class MeasurableTargetsCalculator {
 
@@ -128,7 +131,11 @@ public final class MeasurableTargetsCalculator {
     /**
      * Matrix cells of one team (or several pooled). Only the stages the team has started count:
      * a stage (document column) is active once any goal row maps a component to it, matching
-     * the coverage shown on the Results page. Coverage = covered cells ÷ (goal rows × active stages).
+     * the coverage shown on the Results page. A cell is covered only when the goal has every
+     * component that stage needs and those components realize the goal: no open (not dismissed)
+     * analysis gap in that stage ({@link TraceabilityClusterService#stageCovered}). So a goal is
+     * fully covered only when all its necessary components are mapped and realize it.
+     * Coverage = covered cells ÷ (goal rows × active stages).
      */
     public record GoalCoverage(int goals, int activeStages, int coveredCells, int totalCells,
             int fullyCoveredGoals, int partialGoals, int unmappedGoals) {
@@ -136,14 +143,24 @@ public final class MeasurableTargetsCalculator {
         public static final GoalCoverage NONE = new GoalCoverage(0, 0, 0, 0, 0, 0, 0);
 
         public static GoalCoverage of(List<GoalCluster> clusters, Set<DocType> activeStages) {
+            return of(clusters, activeStages, List.of());
+        }
+
+        /** @param openFindings the team's current findings without dismissed ones; see {@link TraceabilityClusterService#stageCovered} */
+        public static GoalCoverage of(List<GoalCluster> clusters, Set<DocType> activeStages,
+                Collection<ContinuityFinding> openFindings) {
             // A team that hasn't started any stage has nothing to measure yet: it is left out
             // entirely (No data), and its goals don't count as unmapped in a pooled total.
             if (activeStages.isEmpty()) return NONE;
             int covered = 0, full = 0, partial = 0, unmapped = 0;
             for (GoalCluster cluster : clusters) {
-                int rowCovered = (int) activeStages.stream().filter(stage -> !cluster.components(stage).isEmpty()).count();
+                Set<DocType> unrealized = TraceabilityClusterService.unrealizedStages(cluster, openFindings);
+                int rowCovered = (int) activeStages.stream()
+                    .filter(stage -> TraceabilityClusterService.stageCovered(cluster, stage, unrealized)).count();
                 covered += rowCovered;
-                if (rowCovered == 0) unmapped++;
+                // Unmapped: nothing mapped at all. Components that are incomplete or don't realize the goal are partial.
+                boolean mappedAny = activeStages.stream().anyMatch(stage -> !cluster.components(stage).isEmpty());
+                if (!mappedAny) unmapped++;
                 else if (rowCovered < activeStages.size()) partial++;
                 else full++;
             }
@@ -157,13 +174,104 @@ public final class MeasurableTargetsCalculator {
                 fullyCoveredGoals + other.fullyCoveredGoals, partialGoals + other.partialGoals,
                 unmappedGoals + other.unmappedGoals);
         }
+
+        /** Covered goals per started stage, in matrix order; what a version's label compares. */
+        public static Map<String, Integer> coveredByStage(List<GoalCluster> clusters, Set<DocType> activeStages,
+                Collection<ContinuityFinding> openFindings) {
+            Map<GoalCluster, Set<DocType>> unrealized = new HashMap<>();
+            clusters.forEach(c -> unrealized.put(c, TraceabilityClusterService.unrealizedStages(c, openFindings)));
+            Map<String, Integer> byStage = new LinkedHashMap<>();
+            for (DocType stage : DocType.values()) {
+                if (!activeStages.contains(stage)) continue;
+                byStage.put(stage.name(), (int) clusters.stream()
+                    .filter(c -> TraceabilityClusterService.stageCovered(c, stage, unrealized.get(c))).count());
+            }
+            return byStage;
+        }
+    }
+
+    /**
+     * T2 from a team's coverage versions (one per Analyze run). A team gets a score only once it
+     * has updated its mapping since v1 <em>and</em> run Analyze on that mapping:
+     * <ul>
+     *   <li><b>scored</b> ({@code correctedTeams}): a later version's mapping differs from v1's,
+     *       and the mapping hasn't changed since the newest version. Its newest version is the
+     *       value; v1 and {@code latestOnInitialStages} (the newest version over v1's stages only)
+     *       give a like-for-like before → after.</li>
+     *   <li><b>awaiting analysis</b>: the mapping changed after the newest version, so that version
+     *       no longer shows it. No score until the next Analyze run.</li>
+     *   <li><b>not updated</b>: only v1, or later runs with the same links as v1.</li>
+     * </ul>
+     * Only scored teams add cells, so the pooled total is made of scored teams alone. Versions
+     * saved before the mapping fingerprint existed count as updated and current.
+     */
+    public record CoverageHistory(GoalCoverage initial, GoalCoverage latest, GoalCoverage latestOnInitialStages,
+            int versions, String latestStatus, int teams, int correctedTeams, int awaitingAnalysisTeams,
+            List<GoalCoverageVersion> history) {
+
+        public static final CoverageHistory NONE = new CoverageHistory(
+            GoalCoverage.NONE, GoalCoverage.NONE, GoalCoverage.NONE, 0, null, 0, 0, 0, List.of());
+
+        /** One team's versions, oldest first, without checking the current mapping. */
+        public static CoverageHistory of(List<GoalCoverageVersion> versions) {
+            return of(versions, null);
+        }
+
+        /**
+         * @param currentMappingHash the hash of the team's links now ({@link GoalCoverageHistoryService#currentMappingHash});
+         *                           null skips the "changed since the last analysis" check
+         */
+        public static CoverageHistory of(List<GoalCoverageVersion> versions, String currentMappingHash) {
+            if (versions == null || versions.isEmpty()) return NONE;
+            GoalCoverageVersion first = versions.get(0);
+            GoalCoverageVersion last = versions.get(versions.size() - 1);
+            boolean stale = currentMappingHash != null && last.getMappingHash() != null
+                && !currentMappingHash.equals(last.getMappingHash());
+            boolean scored = !stale && corrected(versions);
+            return new CoverageHistory(
+                scored ? first.coverage() : GoalCoverage.NONE,
+                scored ? last.coverage() : GoalCoverage.NONE,
+                scored ? onStagesOf(first, last) : GoalCoverage.NONE,
+                versions.size(), last.getStatus(), 1, scored ? 1 : 0, stale ? 1 : 0, List.copyOf(versions));
+        }
+
+        private static boolean corrected(List<GoalCoverageVersion> versions) {
+            String initialHash = versions.get(0).getMappingHash();
+            for (GoalCoverageVersion later : versions.subList(1, versions.size())) {
+                if (initialHash == null || later.getMappingHash() == null) return true;
+                if (!initialHash.equals(later.getMappingHash())) return true;
+            }
+            return false;
+        }
+
+        /** {@code later}'s covered cells in {@code first}'s stages only. */
+        private static GoalCoverage onStagesOf(GoalCoverageVersion first, GoalCoverageVersion later) {
+            Map<String, Integer> laterByStage = later.stageCoverageMap();
+            Set<String> stages = first.stageCoverageMap().keySet();
+            int covered = stages.stream().mapToInt(stage -> laterByStage.getOrDefault(stage, 0)).sum();
+            return new GoalCoverage(later.getGoals(), stages.size(), covered,
+                later.getGoals() * stages.size(), 0, 0, 0);
+        }
+
+        /** Teams with no mapping update since v1 (and none waiting for an analysis). */
+        public int uncorrectedTeams() {
+            return teams - correctedTeams - awaitingAnalysisTeams;
+        }
+
+        /** Pools teams: cells add up; the per-team history and status are not carried. */
+        public CoverageHistory plus(CoverageHistory other) {
+            return new CoverageHistory(initial.plus(other.initial), latest.plus(other.latest),
+                latestOnInitialStages.plus(other.latestOnInitialStages), versions + other.versions, null,
+                teams + other.teams, correctedTeams + other.correctedTeams,
+                awaitingAnalysisTeams + other.awaitingAnalysisTeams, List.of());
+        }
     }
 
     TargetSummary goalCoverage(GoalCoverage coverage) {
         double min = properties.targets().goalCoverageMinPct();
         TargetSummary summary = base(T2, "SMART Goal coverage", min, "%", "min");
         summary.setCount(coverage.goals());
-        Double pct = coverage.totalCells() == 0 ? null : round1(100.0 * coverage.coveredCells() / coverage.totalCells());
+        Double pct = pct(coverage);
         summary.setValuePct(pct);
         summary.setTargetMet(pct == null ? null : pct >= min);
         return summary.detail("coveredCells", coverage.coveredCells()).detail("totalCells", coverage.totalCells())
@@ -171,8 +279,41 @@ public final class MeasurableTargetsCalculator {
             .detail("partialGoals", coverage.partialGoals()).detail("unmappedGoals", coverage.unmappedGoals());
     }
 
+    /** T2 after user correction: the latest version, with v1 alongside it and the version list. */
+    TargetSummary goalCoverage(CoverageHistory history) {
+        TargetSummary summary = goalCoverage(history.latest());
+        summary.detail("versions", history.versions())
+            .detail("initialPct", pct(history.initial()))
+            .detail("latestOnInitialStagesPct", pct(history.latestOnInitialStages()))
+            .detail("latestStatus", history.latestStatus())
+            .detail("teams", history.teams())
+            .detail("correctedTeams", history.correctedTeams())
+            .detail("uncorrectedTeams", history.uncorrectedTeams())
+            .detail("awaitingAnalysisTeams", history.awaitingAnalysisTeams());
+        if (!history.history().isEmpty()) {
+            summary.detail("history", history.history().stream().map(v -> {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("version", v.getVersion());
+                row.put("status", v.getStatus());
+                row.put("pct", v.coveragePct());
+                row.put("goals", v.getGoals());
+                row.put("fullyCoveredGoals", v.getFullyCoveredGoals());
+                row.put("coveredCells", v.getCoveredCells());
+                row.put("totalCells", v.getTotalCells());
+                row.put("activeStages", v.getActiveStages());
+                row.put("createdAt", v.getCreatedAt());
+                return row;
+            }).toList());
+        }
+        return summary;
+    }
+
+    private static Double pct(GoalCoverage coverage) {
+        return coverage.totalCells() == 0 ? null : round1(100.0 * coverage.coveredCells() / coverage.totalCells());
+    }
+
     /** The other targets with T2 placed second, so every list reads T1, T2, T3 … T7. */
-    public List<TargetSummary> withGoalCoverage(List<TargetSummary> targets, GoalCoverage coverage) {
+    public List<TargetSummary> withGoalCoverage(List<TargetSummary> targets, CoverageHistory coverage) {
         List<TargetSummary> all = new ArrayList<>(targets);
         all.add(Math.min(1, all.size()), goalCoverage(coverage));
         return all;

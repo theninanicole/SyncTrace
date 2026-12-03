@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -73,4 +74,9 @@ public interface EvaluationHistoryRepository extends JpaRepository<EvaluationHis
            "FROM EvaluationHistory h " +
            "WHERE LOCATE(LOWER(:teamCode), LOWER(h.fileName)) > 0")
     List<EvaluationHistoryFileNameDTO> findFileNamesContaining(@Param("teamCode") String teamCode);
+
+    // File names only (never the evaluation text), for resolving many components' teams at once
+    @Query("SELECT new com.ieee.evaluator.model.EvaluationHistoryFileNameDTO(h.id, h.fileName) " +
+           "FROM EvaluationHistory h WHERE h.id IN :ids")
+    List<EvaluationHistoryFileNameDTO> findFileNamesByIdIn(@Param("ids") Collection<Long> ids);
 }

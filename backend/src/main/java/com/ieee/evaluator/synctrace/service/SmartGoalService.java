@@ -344,14 +344,16 @@ public class SmartGoalService {
             return Map.of();
         }
 
-        List<TraceComponent> allComponents = componentRepository.findAllById(allComponentIds);
+        // Columns only: the matrix never shows page images, and loading them made it slow.
+        List<TraceComponentSummaryDTO> allComponents = componentRepository.findSummariesByIdIn(allComponentIds);
+        // Same ownership rule gap detection and readiness use, so the matrix never
+        // shows a component the analysis ignores (or vice versa). One query for all of them.
+        TeamComponentResolverService.TeamOwnership ownership = teamComponentResolver.ownership(
+            teamCode, allComponents.stream().map(TraceComponentSummaryDTO::sourceHistoryId).toList());
         Map<Long, TraceComponentSummaryDTO> componentLookup = new HashMap<>();
-        boolean teamScoped = teamCode != null && !teamCode.isBlank();
-        for (TraceComponent c : allComponents) {
-            // Same ownership rule gap detection and readiness use, so the matrix never
-            // shows a component the analysis ignores (or vice versa).
-            if (teamScoped && !teamComponentResolver.countsForTeam(c, teamCode)) continue;
-            componentLookup.put(c.getId(), toSummary(c));
+        for (TraceComponentSummaryDTO c : allComponents) {
+            if (!ownership.counts(c.sourceHistoryId(), c.sourceRef(), c.docType(), c.name())) continue;
+            componentLookup.put(c.id(), toSummary(c));
         }
 
         Map<Long, List<TraceComponentSummaryDTO>> result = new HashMap<>();
@@ -389,6 +391,28 @@ public class SmartGoalService {
     public void removeGoalComponent(Long goalId, Long componentId) {
         mappingRepository.findByGoalIdAndComponentId(goalId, componentId)
             .ifPresent(mappingRepository::delete);
+    }
+
+    /** The display form of a summary read straight from the database (see {@link #toSummary(TraceComponent)}). */
+    private TraceComponentSummaryDTO toSummary(TraceComponentSummaryDTO c) {
+        ArtifactKind kind = c.artifactKind() != null ? c.artifactKind() : ArtifactKind.UNSPECIFIED;
+        String code = ComponentCodeHelper.resolveDisplayCode(c.codeName(), c.name(), c.content());
+        return new TraceComponentSummaryDTO(
+            c.id(),
+            c.docType(),
+            kind,
+            c.docType() == DocType.IMPLEMENTATION ? c.name() : ComponentCodeHelper.displayName(c.name(), code),
+            c.content(),
+            code,
+            c.aiExtracted(),
+            c.sourceHistoryId(),
+            c.sourceType(),
+            c.sourceRef(),
+            c.sourceUrl(),
+            c.sourceRemoved(),
+            c.sourceCapturedAt(),
+            c.createdAt()
+        );
     }
 
     private TraceComponentSummaryDTO toSummary(TraceComponent c) {

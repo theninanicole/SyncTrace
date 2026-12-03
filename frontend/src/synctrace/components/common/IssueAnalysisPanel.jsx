@@ -54,6 +54,15 @@ function ReviewButtons({ issue, busy, onConfirm, onDismiss, onUndo }) {
   );
 }
 
+const ALL_GOALS = 'ALL';
+const NO_GOAL = '__NONE__';
+
+function goalKey(issue) {
+  return issue.goalCode || NO_GOAL;
+}
+
+const compareGoalCodes = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
 function isDismissed(issue) {
   return issue.review?.status === 'DISMISSED';
 }
@@ -93,18 +102,44 @@ function IssueAnalysisPanel({
   onUndoIssueReview,
 }) {
   const [levelFilter, setLevelFilter] = useState('ALL');
+  const [goalFilterRaw, setGoalFilter] = useState(ALL_GOALS);
   const [busyId, setBusyId] = useState(null);
   const [dismissingId, setDismissingId] = useState(null);
   const [reason, setReason] = useState('');
 
-  const counts = useMemo(() => {
-    const tally = { ALL: issues.length, HIGH: 0, MEDIUM: 0, LOW: 0 };
-    issues.forEach((issue) => { tally[issue.level] += 1; });
-    return tally;
+  // One pill per SMART goal that has issues, plus "No goal" for findings not tied to one.
+  const goalOptions = useMemo(() => {
+    const codes = [...new Set(issues.map((issue) => issue.goalCode).filter(Boolean))].sort(compareGoalCodes);
+    const options = codes.map((code) => ({ key: code, label: code }));
+    if (issues.some((issue) => !issue.goalCode)) options.push({ key: NO_GOAL, label: 'No goal' });
+    return options;
   }, [issues]);
+  // Fall back to all goals if the selected goal no longer has issues (e.g. after re-running analysis).
+  const goalFilter = goalOptions.some((g) => g.key === goalFilterRaw) ? goalFilterRaw : ALL_GOALS;
+
+  const matchesLevel = (issue) => levelFilter === 'ALL' || issue.level === levelFilter;
+  const matchesGoal = (issue) => goalFilter === ALL_GOALS || goalKey(issue) === goalFilter;
+
+  // Each row's counts reflect the other row's selection, so the numbers match what a click would show.
+  const counts = useMemo(() => {
+    const inGoal = issues.filter((issue) => goalFilter === ALL_GOALS || goalKey(issue) === goalFilter);
+    const tally = { ALL: inGoal.length, HIGH: 0, MEDIUM: 0, LOW: 0 };
+    inGoal.forEach((issue) => { tally[issue.level] += 1; });
+    return tally;
+  }, [issues, goalFilter]);
+  const goalCounts = useMemo(() => {
+    const inLevel = issues.filter((issue) => levelFilter === 'ALL' || issue.level === levelFilter);
+    const tally = { [ALL_GOALS]: inLevel.length };
+    inLevel.forEach((issue) => { tally[goalKey(issue)] = (tally[goalKey(issue)] || 0) + 1; });
+    return tally;
+  }, [issues, levelFilter]);
   const dismissedCount = useMemo(() => issues.filter(isDismissed).length, [issues]);
 
-  const filteredIssues = levelFilter === 'ALL' ? issues : issues.filter((issue) => issue.level === levelFilter);
+  const filteredIssues = issues.filter((issue) => matchesLevel(issue) && matchesGoal(issue));
+  const goalFilterLabel = goalFilter === NO_GOAL ? 'without a SMART goal' : `for SMART goal ${goalFilter}`;
+  const emptyFilterMessage = levelFilter === 'ALL'
+    ? `No issues ${goalFilterLabel}.`
+    : `No ${levelFilter.toLowerCase()} severity issues${goalFilter === ALL_GOALS ? '' : ` ${goalFilterLabel}`}.`;
   const canReview = Boolean(onReviewIssue && onUndoIssueReview);
 
   async function run(issue, action) {
@@ -162,11 +197,29 @@ function IssueAnalysisPanel({
           </div>
         )}
 
+        {goalOptions.length > 0 && (
+          <div className="iap-filter-row iap-filter-row--goals" role="group" aria-label="Filter by SMART goal">
+            <span className="iap-filter-row__label">SMART goal</span>
+            {[{ key: ALL_GOALS, label: 'All goals' }, ...goalOptions].map((g) => (
+              <button
+                type="button"
+                key={g.key}
+                className={`iap-filter-chip iap-filter-chip--goal ${goalFilter === g.key ? 'iap-filter-chip--active' : ''}`}
+                aria-pressed={goalFilter === g.key}
+                title={g.key === ALL_GOALS || g.key === NO_GOAL ? undefined : `Show issues for SMART goal ${g.label}`}
+                onClick={() => setGoalFilter(g.key)}
+              >
+                {g.label} <span className="iap-filter-chip__count">{goalCounts[g.key] || 0}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="iap-issue-list">
           {loading && <p className="tm-muted">Loading issue list...</p>}
           {!loading && filteredIssues.length === 0 && (
             <div className="empty-state">
-              <p>{issues.length === 0 ? issuesEmptyMessage : `No ${levelFilter.toLowerCase()} severity issues.`}</p>
+              <p>{issues.length === 0 ? issuesEmptyMessage : emptyFilterMessage}</p>
             </div>
           )}
           {!loading && filteredIssues.length > 0 && filteredIssues.map((iss) => (
@@ -198,11 +251,35 @@ function IssueAnalysisPanel({
             </div>
 
             <div className="iap-section">
-              <h3>Why it happened</h3>
+              <h3>{selectedIssue.rootCause ? 'What was found' : 'Why it happened'}</h3>
               <p>{selectedIssue.summary}</p>
+              {selectedIssue.components?.length > 0 && (
+                <p className="iap-section__components">
+                  Components: {selectedIssue.components.filter((c) => !c.startsWith('objective:')).join(', ') || '—'}
+                </p>
+              )}
             </div>
 
-            {selectedIssue.fix && (
+            {selectedIssue.rootCause && (
+              <div className="iap-section">
+                <h3>Why it happened</h3>
+                <p>{selectedIssue.rootCause}</p>
+              </div>
+            )}
+
+            {selectedIssue.fixSteps?.length > 0 ? (
+              <div className="iap-section iap-section--positive">
+                <h3>How to fix it</h3>
+                {selectedIssue.fixSteps.length > 1 ? (
+                  <ol className="iap-fix-steps">
+                    {selectedIssue.fixSteps.map((step, index) => <li key={index}>{step}</li>)}
+                  </ol>
+                ) : (
+                  <p>{selectedIssue.fixSteps[0]}</p>
+                )}
+                <p className="iap-fix-note">Then re-run the analysis on this page to confirm the fix.</p>
+              </div>
+            ) : selectedIssue.fix && (
               <div className="iap-section iap-section--positive">
                 <h3>Suggested fix</h3>
                 <p>{selectedIssue.fix}</p>

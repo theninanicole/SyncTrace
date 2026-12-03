@@ -44,6 +44,19 @@ public class ContinuityFinding {
     @Transient
     private Object review;
 
+    /**
+     * Kind of gap (TraceabilityClusterService.GapCategory): UNMAPPED_GOAL, MISSING_STAGE,
+     * MISSING_REQUIREMENT, CONTRADICTION, DOWNSTREAM_OMISSION, IMPLEMENTATION_GAP,
+     * REVIEW_INCOMPLETE. Null on findings saved before categories existed. Stored as text, not
+     * an enum column, so adding a category never needs a schema change.
+     */
+    @Column(name = "gap_category", length = 40)
+    private String category;
+
+    /** Codes of the components an AI finding is about (e.g. "UC-09,SD-09"), sorted; else null. */
+    @Column(name = "gap_components", length = 500)
+    private String components;
+
     public enum Severity {
         LOW, MEDIUM, HIGH, CRITICAL
     }

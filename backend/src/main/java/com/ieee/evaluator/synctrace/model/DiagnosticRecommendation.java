@@ -24,5 +24,9 @@ public class DiagnosticRecommendation {
 
     private String priority;
 
+    /** Diagnosis prompt version that wrote it (DiagnosticRecommendationService.PROMPT_VERSION); null = older. */
+    @Column(name = "prompt_version", length = 40)
+    private String promptVersion;
+
     private LocalDateTime createdAt;
 }

@@ -12,6 +12,24 @@ export const LEVEL_WEIGHT = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 const AI_SEVERITY_CONFIDENCE = { CRITICAL: 97, HIGH: 90, MEDIUM: 75, LOW: 60 };
 
+/** Issue title per gap category (ContinuityFinding.category); older findings have none. */
+function issueTitle(category, fromLabel, toLabel) {
+  switch (category) {
+    case 'UNMAPPED_GOAL': return 'Unmapped SMART Goal';
+    case 'MISSING_STAGE': return `Missing stage: ${toLabel}`;
+    case 'MISSING_COMPONENT': return 'Missing SRS artifact';
+    case 'MISSING_REQUIREMENT': return 'Missing requirement';
+    case 'CONTRADICTION': return fromLabel === toLabel
+      ? `Contradiction within ${fromLabel}`
+      : `Contradiction: ${fromLabel} ↔ ${toLabel}`;
+    case 'DOWNSTREAM_OMISSION': return `Downstream omission: ${fromLabel} → ${toLabel}`;
+    case 'IMPLEMENTATION_GAP': return 'Implementation gap';
+    case 'BROKEN_CONTINUITY': return `Broken continuity: ${fromLabel} → ${toLabel}`;
+    case 'UNRELATED_COMPONENT':return `Mapped component doesn't align with the goal: ${toLabel}`;
+    case 'REVIEW_INCOMPLETE': return 'AI review incomplete';
+    default: return `Continuity gap: ${fromLabel} → ${toLabel}`;
+  }
+}
 
 function docTypeLabel(docType) {
   return DOC_TYPE_SEVERITY[docType]?.label || (docType === 'PROPOSAL' ? 'Proposal' : docType);
@@ -65,7 +83,13 @@ export function buildAiIssues(findings, recommendations, goalCodeById = new Map(
     const fromLabel = docTypeLabel(finding.docTypeFrom);
     const toLabel = docTypeLabel(finding.docTypeTo);
     const matchedRecs = recsByFindingId.get(finding.id) || [];
-    const fix = readableIssueText(matchedRecs.map((r) => r.recommendation).filter(Boolean).join(' ')) || undefined;
+    // The fix is stored one step per line.
+    const fixSteps = matchedRecs
+      .flatMap((r) => String(r.recommendation || '').split('\n'))
+      .map(readableIssueText)
+      .filter(Boolean);
+    const fix = fixSteps.join(' ') || undefined;
+    const rootCause = readableIssueText(matchedRecs.map((r) => r.rootCause).filter(Boolean).join(' ')) || undefined;
 
     return {
       id: `ai-${finding.id}`,
@@ -76,9 +100,13 @@ export function buildAiIssues(findings, recommendations, goalCodeById = new Map(
       confidence: AI_SEVERITY_CONFIDENCE[finding.severity] ?? AI_SEVERITY_CONFIDENCE[rawLevel],
       // The goal code is shown once, as a chip beside the severity pill, not in the title or tags.
       goalCode,
-      title: `Continuity gap: ${fromLabel} → ${toLabel}`,
+      title: issueTitle(finding.category, fromLabel, toLabel),
+      category: finding.category || null,
+      components: finding.components ? finding.components.split(',') : [],
       summary: readableIssueText(finding.description || 'The AI continuity check found a broken link between these artifacts.'),
+      rootCause,
       fix,
+      fixSteps,
       tags: [finding.teamCode].filter(Boolean),
       reported: finding.detectedAt ? new Date(finding.detectedAt).toLocaleDateString() : undefined,
     };

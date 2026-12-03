@@ -145,7 +145,7 @@ class ContinuityReadinessServiceTest {
         when(findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(TEAM_CODE)).thenReturn(List.of());
         when(mappingRepository.findByGoalIdIn(anyCollection())).thenReturn(List.of(mapping));
         when(componentRepository.findAllById(anyIterable())).thenReturn(List.of(srsComponent));
-        when(teamComponentResolver.countsForTeam(any(), eq(TEAM_CODE))).thenReturn(true);
+        when(teamComponentResolver.ownership(any(), any())).thenReturn(new TeamComponentResolverService.TeamOwnership(null, java.util.Map.of()));
 
         Map<String, Object> summary = service.getTeamReadinessSummary(TEAM_CODE);
 
@@ -264,7 +264,7 @@ class ContinuityReadinessServiceTest {
 
         when(mappingRepository.findByGoalIdIn(anyCollection())).thenReturn(mappings);
         when(componentRepository.findAllById(anyIterable())).thenReturn(components);
-        when(teamComponentResolver.countsForTeam(any(), eq(teamCode))).thenReturn(true);
+        when(teamComponentResolver.ownership(any(), any())).thenReturn(new TeamComponentResolverService.TeamOwnership(null, java.util.Map.of()));
     }
 
     @Test

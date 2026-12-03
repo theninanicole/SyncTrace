@@ -10,8 +10,10 @@ import TraceabilityResults from '../../components/common/TraceabilityResults';
 import ComponentDetailModal from '../../components/teacher/ComponentDetailModal';
 import ExportReportButton from '../../components/common/ExportReportButton';
 import TeamSelect from '../../components/common/TeamSelect';
+import CoverageVersionStatus from '../../components/common/CoverageVersionStatus';
 import './SourceCodePage.css';
 import './TraceabilityResultsPage.css';
+import LoadingModal from '../../../components/common/LoadingModal';
 
 function TraceabilityResultsPage({ onNavigate }) {
   const { toast, showToast, hideToast } = useToast();
@@ -22,8 +24,10 @@ function TraceabilityResultsPage({ onNavigate }) {
     loading,
     rows,
     metrics,
+    coverageVersions,
     aiIssues,
     analysisStatus,
+    coverageScored,
     setAiFindings,
     setAiRecommendations,
     refresh: loadResults,
@@ -63,22 +67,23 @@ function TraceabilityResultsPage({ onNavigate }) {
         <TeamSelect value={selectedTeam} onChange={setSelectedTeam} />
       </div>
 
-      {runningAiAnalysis && (
-        <div className="sc-progress" style={{ marginBottom: '1rem' }}>
-          <div className="sc-progress-bar">
-            <div className="sc-progress-fill" style={{ width: `${aiProgress.percent}%` }} />
-          </div>
-          <div className="sc-progress-text">
-            {aiProgress.step}: {aiProgress.message} ({aiProgress.percent}%)
-          </div>
-        </div>
-      )}
+      <LoadingModal
+        isOpen={runningAiAnalysis}
+        title="Running AI Analysis"
+        step={aiProgress.step}
+        message={aiProgress.message}
+        percent={aiProgress.percent}
+      />
 
+      {/* Until an analysis runs on the current mapping, nothing says whether the components
+          realize their goals, so the coverage figures wait for it. */}
       <div className="tp-kpi-row">
         <div className="tp-kpi tp-kpi--ok">
-          <div className="tp-kpi__value">{metrics.alignmentPercent}%</div>
+          <div className="tp-kpi__value">{coverageScored ? `${metrics.alignmentPercent}%` : '—'}</div>
           <div className="tp-kpi__label">Alignment</div>
-          <div className="tp-kpi__subtitle">Coverage across goals</div>
+          <div className="tp-kpi__subtitle">
+            {coverageScored ? 'Coverage across goals' : 'Run AI Analysis to score the current mapping'}
+          </div>
         </div>
         <div className="tp-kpi">
           <div className="tp-kpi__value">{metrics.unmappedGoals}</div>
@@ -86,25 +91,31 @@ function TraceabilityResultsPage({ onNavigate }) {
           <div className="tp-kpi__subtitle">No traceability found</div>
         </div>
         <div className="tp-kpi">
-          <div className="tp-kpi__value">{metrics.partialGoals}</div>
+          <div className="tp-kpi__value">{coverageScored ? metrics.partialGoals : '—'}</div>
           <div className="tp-kpi__label">Partial Goals</div>
           <div className="tp-kpi__subtitle">Some document types mapped</div>
         </div>
         <div className="tp-kpi">
-          <div className="tp-kpi__value">{metrics.missingCells}</div>
+          <div className="tp-kpi__value">{coverageScored ? metrics.missingCells : '—'}</div>
           <div className="tp-kpi__label">Missing Cells</div>
           <div className="tp-kpi__subtitle">Required traceability gaps</div>
         </div>
         <div className="tp-kpi">
-          <div className="tp-kpi__value">{metrics.fullyCoveredGoals}</div>
+          <div className="tp-kpi__value">{coverageScored ? metrics.fullyCoveredGoals : '—'}</div>
           <div className="tp-kpi__label">Fully Covered</div>
           <div className="tp-kpi__subtitle">Goals with all doc types</div>
         </div>
       </div>
 
       <div className="tp-summary">
-        <div className="tp-summary__text">{metrics.missingCells} traceability gap{metrics.missingCells !== 1 ? 's' : ''} remain across {rows.length} goal{rows.length !== 1 ? 's' : ''}.</div>
-        <div className="tp-summary__actions" />
+        <div className="tp-summary__text">
+          {coverageScored
+            ? `${metrics.missingCells} traceability gap${metrics.missingCells !== 1 ? 's' : ''} remain across ${rows.length} goal${rows.length !== 1 ? 's' : ''}.`
+            : 'No analysis of the current mapping yet. Run AI Analysis to score its coverage.'}
+        </div>
+        <div className="tp-summary__actions">
+          {selectedTeam && <CoverageVersionStatus versions={coverageVersions} />}
+        </div>
       </div>
 
       <TraceabilityResults

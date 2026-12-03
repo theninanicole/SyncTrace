@@ -9,7 +9,11 @@ import com.ieee.evaluator.synctrace.model.TraceComponentSummaryDTO;
 import com.ieee.evaluator.synctrace.repository.TraceComponentRepository;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -64,6 +68,44 @@ public class TeamComponentResolverService {
         return resolveTeamCode(component)
             .map(resolvedTeamCode -> resolvedTeamCode.equalsIgnoreCase(teamCode.trim()))
             .orElse(true);
+    }
+
+    /**
+     * {@link #countsForTeam} for many components at once: the team of every evaluation they
+     * came from is read in one query (file names only), instead of one history lookup per
+     * component. The database is remote, so per-component lookups made the matrix slow.
+     */
+    public TeamOwnership ownership(String teamCode, Collection<Long> sourceHistoryIds) {
+        if (teamCode == null || teamCode.isBlank()) return new TeamOwnership(null, Map.of());
+        Set<Long> ids = new HashSet<>();
+        sourceHistoryIds.forEach(id -> { if (id != null) ids.add(id); });
+        Map<Long, String> teams = new HashMap<>();
+        if (!ids.isEmpty()) {
+            for (EvaluationHistoryFileNameDTO history : historyRepository.findFileNamesByIdIn(ids)) {
+                String team = TeamCodeResolver.extractTeamCode(history.fileName());
+                if (!team.isBlank()) teams.put(history.id(), team);
+            }
+        }
+        return new TeamOwnership(teamCode.trim(), teams);
+    }
+
+    /**
+     * Which components count as a team's evidence, by the {@link #countsForTeam} rule. A null
+     * team counts everything.
+     */
+    public record TeamOwnership(String teamCode, Map<Long, String> historyTeams) {
+        public boolean counts(Long sourceHistoryId, String sourceRef, DocType docType, String name) {
+            if (teamCode == null) return true;
+            Optional<String> owner = sourceHistoryId != null
+                ? Optional.ofNullable(historyTeams.get(sourceHistoryId))
+                : teamCodeFromOrigin(sourceRef, docType, name);
+            return owner.map(team -> team.equalsIgnoreCase(teamCode)).orElse(true);
+        }
+
+        public boolean counts(TraceComponent component) {
+            return component != null && counts(component.getSourceHistoryId(), component.getSourceRef(),
+                component.getDocType(), component.getName());
+        }
     }
 
     /**

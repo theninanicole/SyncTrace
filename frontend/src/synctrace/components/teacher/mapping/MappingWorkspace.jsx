@@ -47,9 +47,16 @@ function MappingWorkspace({ tm, onExtractGoalsClick, onExtractComponentsClick, o
 
   const isProposalStage = stage.sourceType === 'PROPOSAL';
 
+  // Offer "Extract Components" only when there is something to extract from: the stage is open,
+  // the team has an evaluated document of this type, and nothing has been extracted from it yet.
   // Implementation components come from GitHub ingestion, not from an evaluation.
   const extractFor = (docType) => (
-    docType !== 'IMPLEMENTATION' && !components?.[docType]?.length ? onExtractComponentsClick : undefined
+    docType !== 'IMPLEMENTATION'
+      && !tm.stageLock?.locked
+      && tm.isEvaluated?.(docType)
+      && !components?.[docType]?.length
+      ? onExtractComponentsClick
+      : undefined
   );
 
   return (

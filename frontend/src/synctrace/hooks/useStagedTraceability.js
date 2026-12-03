@@ -281,7 +281,7 @@ export function useStagedTraceability(showToast, teamCode) {
         ));
       })
       // If history can't be loaded, don't lock anyone out over it.
-      .catch(() => { if (!cancelled) setEvaluatedDocTypes(new Set(STAGES.map((s) => s.targetType))); });
+      .catch(() => { if (!cancelled) setEvaluatedDocTypes(new Set(STAGES.flatMap((s) => [s.sourceType, s.targetType]))); });
     return () => { cancelled = true; };
   }, [teamCode]);
 
@@ -750,6 +750,8 @@ export function useStagedTraceability(showToast, teamCode) {
     precedingStage,
     stageLocks,
     stageLock: stageLocks[stage.key] || { locked: false, reasons: [] },
+    // True once the team has an evaluated submission of this document type (false while loading).
+    isEvaluated: (docType) => Boolean(evaluatedDocTypes?.has(docType)),
     selectedStage,
     setSelectedStage,
 

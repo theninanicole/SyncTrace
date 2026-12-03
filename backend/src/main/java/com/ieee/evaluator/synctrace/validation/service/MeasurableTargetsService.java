@@ -4,9 +4,7 @@ import com.ieee.evaluator.synctrace.model.ContinuityFinding;
 import com.ieee.evaluator.synctrace.model.MappingSuggestion;
 import com.ieee.evaluator.synctrace.repository.ContinuityFindingRepository;
 import com.ieee.evaluator.synctrace.repository.MappingSuggestionRepository;
-import com.ieee.evaluator.synctrace.service.TraceabilityClusterService;
-import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
-import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsCalculator.GoalCoverage;
+import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsCalculator.CoverageHistory;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
 import com.ieee.evaluator.synctrace.validation.model.*;
@@ -60,19 +58,23 @@ public class MeasurableTargetsService {
         this.clock = Clock.systemUTC();
     }
 
-    private TraceabilityClusterService clusterService;
+    private GoalCoverageHistoryService coverageHistoryService;
 
-    /** T2 reads the saved matrix; without it (unit tests) T2 reports No data. */
+    /** T2 reads the coverage versions; without them (unit tests) T2 reports No data. */
     @Autowired(required = false)
-    void setTraceabilityClusterService(TraceabilityClusterService clusterService) {
-        this.clusterService = clusterService;
+    void setGoalCoverageHistoryService(GoalCoverageHistoryService coverageHistoryService) {
+        this.coverageHistoryService = coverageHistoryService;
     }
 
-    /** T2 for one team: its saved matrix as it is now, by the Results page's stage rule. */
-    GoalCoverage goalCoverage(String teamId) {
-        if (clusterService == null || teamId == null || teamId.isBlank()) return GoalCoverage.NONE;
-        List<GoalCluster> clusters = clusterService.clustersForTeam(teamId.trim());
-        return GoalCoverage.of(clusters, clusterService.establishedDocTypes(clusters));
+    /**
+     * T2 for one team: its coverage versions (all time). Scored only after the team updated its
+     * mapping since v1 and ran Analyze on it; see {@link CoverageHistory}.
+     */
+    CoverageHistory goalCoverage(String teamId) {
+        if (coverageHistoryService == null || teamId == null || teamId.isBlank()) return CoverageHistory.NONE;
+        List<GoalCoverageVersion> versions = coverageHistoryService.history(teamId);
+        if (versions.isEmpty()) return CoverageHistory.NONE;
+        return CoverageHistory.of(versions, coverageHistoryService.currentMappingHash(teamId));
     }
 
     /** Every raw record a summary or export of the measurable targets reads. */
@@ -83,6 +85,15 @@ public class MeasurableTargetsService {
             List<FindingReview> reviews,
             List<ReviewSession> reviewSessions,
             List<ContinuityFinding> currentFindings) {}
+
+    /** Every T2 coverage version of the teams in the filter, oldest first (all time, like T2). */
+    @Transactional(readOnly = true)
+    public List<GoalCoverageVersion> coverageVersions(Result result) {
+        if (coverageHistoryService == null) return List.of();
+        List<GoalCoverageVersion> versions = new ArrayList<>();
+        result.teams().forEach(team -> versions.addAll(coverageHistoryService.history(team.teamId())));
+        return versions;
+    }
 
     /** Every team in the filter (or every team with data), plus all of them pooled. */
     @Transactional(readOnly = true)
@@ -139,10 +150,10 @@ public class MeasurableTargetsService {
         var byTeamFindings = groupByTeam(findings, ContinuityFinding::getTeamCode);
 
         List<TeamTargets> teams = new ArrayList<>();
-        GoalCoverage pooledCoverage = GoalCoverage.NONE;
+        CoverageHistory pooledCoverage = CoverageHistory.NONE;
         for (Map.Entry<String, String> team : names.entrySet()) {
             String key = team.getKey();
-            GoalCoverage coverage = goalCoverage(team.getValue());
+            CoverageHistory coverage = goalCoverage(team.getValue());
             pooledCoverage = pooledCoverage.plus(coverage);
             teams.add(new TeamTargets(team.getValue(), calculator.withGoalCoverage(calculator.summarize(new MeasurableTargetsCalculator.Data(
                 byTeamEvents.getOrDefault(key, List.of()),

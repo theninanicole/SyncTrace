@@ -5,6 +5,7 @@ import {
   getContinuityFindings,
   getContinuityAnalysisStatus,
   getContinuitySummary,
+  getCoverageVersions,
   getDiagnosticRecommendations,
   getLatestMappingActivity,
   reviewContinuityFinding,
@@ -13,6 +14,8 @@ import {
 import {
   DOC_TYPES,
   calculateTraceabilityMetrics,
+  isStageCovered,
+  unrealizedStages,
   groupGoalsIntoClusters,
   resolveActiveDocTypes,
 } from '../constants';
@@ -40,6 +43,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
   const [analysisStatus, setAnalysisStatus] = useState(null);
   const [mappingActivity, setMappingActivity] = useState(null);
   const [summary, setSummary] = useState(null);
+  const [coverageVersions, setCoverageVersions] = useState([]);
   // Switching teams quickly can leave an older request in flight; only the latest may
   // write state, otherwise one team's findings can land on another team's matrix.
   const requestIdRef = useRef(0);
@@ -54,13 +58,14 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       setAiRecommendations([]);
       setAnalysisStatus(null);
       setSummary(null);
+      setCoverageVersions([]);
       setLoading(false);
       return;
     }
 
     if (!silent) setLoading(true);
     try {
-      const [goalList, allGoalComponents, findingsData, analysisStatusData, recommendationsData, activity, summaryData] = await Promise.all([
+      const [goalList, allGoalComponents, findingsData, analysisStatusData, recommendationsData, activity, summaryData, versionsData] = await Promise.all([
         getSmartGoals(teamCode || undefined),
         getAllGoalComponents(teamCode || undefined),
         teamCode ? getContinuityFindings(teamCode).catch(() => ({ findings: [] })) : { findings: [] },
@@ -68,6 +73,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
         teamCode ? getDiagnosticRecommendations(teamCode).catch(() => ({ recommendations: [] })) : { recommendations: [] },
         teamCode ? getLatestMappingActivity(teamCode).catch(() => null) : null,
         teamCode && includeSummary ? getContinuitySummary(teamCode).catch(() => null) : null,
+        teamCode ? getCoverageVersions(teamCode).catch(() => ({ versions: [] })) : { versions: [] },
       ]);
       if (requestId !== requestIdRef.current) return;
       setGoals(goalList);
@@ -77,6 +83,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       setAiRecommendations(recommendationsData.recommendations || []);
       setMappingActivity(activity);
       setSummary(summaryData);
+      setCoverageVersions(versionsData?.versions || []);
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
       if (!silent) showToast?.(err.message, 'error');
@@ -121,12 +128,16 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       // Confirmed and not-yet-reviewed gaps still count.
       const validationIssues = [];
       const dismissedIssues = [];
+      const openFindings = [];
       const memberGoalIdSet = new Set(memberGoalIds);
       currentFindings
         .filter((finding) => memberGoalIdSet.has(finding.goalId))
         .forEach((finding) => {
           if (finding.review?.status === 'DISMISSED') dismissedIssues.push(finding.description);
-          else validationIssues.push(finding.description);
+          else {
+            validationIssues.push(finding.description);
+            openFindings.push(finding);
+          }
         });
       return {
         goalId: cluster.id,
@@ -137,6 +148,8 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
         specificDescriptions: cluster.children.map((child) => child.description),
         teamCode: cluster.primary.teamCode || '',
         cells,
+        // Stages whose components don't realize the goal, by the latest analysis.
+        unrealizedStages: unrealizedStages(memberGoalIds, openFindings),
         aligned: validationIssues.length === 0,
         validationIssues,
         dismissedIssues,
@@ -153,7 +166,7 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
   const rows = useMemo(() => baseRows.map((row) => ({
     ...row,
     activeDocTypes,
-    coveredTypes: activeDocTypes.filter((docType) => row.cells[docType].length > 0).length,
+    coveredTypes: activeDocTypes.filter((docType) => isStageCovered(row, docType)).length,
   })), [activeDocTypes, baseRows]);
 
   const metrics = useMemo(
@@ -216,9 +229,13 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     rows,
     activeDocTypes,
     metrics,
+    coverageVersions,
     aiFindings: currentFindings,
     aiRecommendations: currentRecommendations,
     analysisStatus: analysisCurrent ? analysisStatus : null,
+    // Coverage needs the analysis to tell whether components realize their goals: only score it
+    // once an analysis has run on the current mapping.
+    coverageScored: analysisCurrent && Boolean(analysisStatus?.lastAnalyzedAt),
     summary,
     aiIssues,
     setAiFindings,

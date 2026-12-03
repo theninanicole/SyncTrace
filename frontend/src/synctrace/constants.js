@@ -211,6 +211,60 @@ export function resolveActiveDocTypes(rows) {
   return DOC_TYPES.filter((docType) => active.has(docType));
 }
 
+/**
+ * Component kinds a SMART goal needs in a stage before that stage counts as covered for it.
+ * Stages not listed need any mapped component. Keep in step with
+ * TraceabilityClusterService.requiredKinds on the server.
+ */
+export const REQUIRED_KINDS_BY_DOC_TYPE = {
+  SRS: ['USE_CASE', 'ACTIVITY', 'WIREFRAME'],
+  SDD: ['UI', 'CLASS', 'SEQUENCE', 'DATA_MODEL'],
+};
+
+/**
+ * True when a goal's components in this stage include every required kind (or, where no kind
+ * is required, at least one component). A goal is fully covered only when this holds for
+ * every stage started, i.e. it has all the components needed to support it.
+ */
+export function isStageComplete(components, docType) {
+  if (!components?.length) return false;
+  const present = new Set(components.map((c) => c?.artifactKind).filter(Boolean));
+  return (REQUIRED_KINDS_BY_DOC_TYPE[docType] || []).every((kind) => present.has(kind));
+}
+
+/**
+ * Gap categories meaning a goal's components in a stage don't realize it. Keep in step with
+ * TraceabilityClusterService.GapCategory.AI on the server.
+ */
+const REALIZATION_GAP_CATEGORIES = new Set([
+  'MISSING_REQUIREMENT', 'CONTRADICTION', 'DOWNSTREAM_OMISSION', 'IMPLEMENTATION_GAP',
+  'UNRELATED_COMPONENT', 'BROKEN_CONTINUITY',
+]);
+
+/**
+ * Stages where the analysis found that a goal's components don't realize it: the target stage
+ * of each open (not dismissed) AI gap of the goal; every stage when its AI review didn't finish.
+ * Same rule as TraceabilityClusterService.unrealizedStages.
+ */
+export function unrealizedStages(memberGoalIds, openFindings) {
+  const members = new Set(memberGoalIds);
+  const stages = new Set();
+  (openFindings || []).forEach((finding) => {
+    if (!members.has(finding.goalId)) return;
+    if (finding.category === 'REVIEW_INCOMPLETE') DOC_TYPES.forEach((dt) => stages.add(dt));
+    else if (REALIZATION_GAP_CATEGORIES.has(finding.category) && finding.docTypeTo) stages.add(finding.docTypeTo);
+  });
+  return stages;
+}
+
+/**
+ * A goal's cell in a stage is covered when it has every required component there and those
+ * components realize the goal (no open analysis gap in that stage).
+ */
+export function isStageCovered(row, docType) {
+  return isStageComplete(row.cells?.[docType], docType) && !row.unrealizedStages?.has(docType);
+}
+
 export function calculateTraceabilityMetrics(rows, activeDocTypes) {
   let missingCells = 0;
   let unmappedGoals = 0;
@@ -219,11 +273,13 @@ export function calculateTraceabilityMetrics(rows, activeDocTypes) {
 
   rows.forEach((row) => {
     const coveredTypes = activeDocTypes.filter(
-      (docType) => (row.cells[docType] || []).length > 0,
+      (docType) => isStageCovered(row, docType),
     ).length;
     missingCells += activeDocTypes.length - coveredTypes;
 
-    if (coveredTypes === 0) unmappedGoals++;
+    // Unmapped: nothing mapped at all. A goal with components but missing a required kind is partial.
+    const mappedAny = activeDocTypes.some((docType) => (row.cells[docType] || []).length > 0);
+    if (!mappedAny) unmappedGoals++;
     else if (coveredTypes < activeDocTypes.length) partialGoals++;
     else fullyCoveredGoals++;
   });

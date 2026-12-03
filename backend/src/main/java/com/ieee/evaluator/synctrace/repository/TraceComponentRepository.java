@@ -53,6 +53,10 @@ public interface TraceComponentRepository extends JpaRepository<TraceComponent, 
         @Param("docType") DocType docType,
         @Param("search") String search);
 
+    /** The given components without their page images (matrix and results views). */
+    @Query(SUMMARY_SELECT + "WHERE c.id IN :ids")
+    List<TraceComponentSummaryDTO> findSummariesByIdIn(@Param("ids") Collection<Long> ids);
+
     @Query("SELECT c FROM TraceComponent c WHERE " + TEAM_CANDIDATES)
     List<TraceComponent> findTeamCandidates(
         @Param("historyIds") Collection<Long> historyIds, @Param("teamCode") String teamCode);
