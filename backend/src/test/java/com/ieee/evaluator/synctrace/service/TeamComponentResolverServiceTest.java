@@ -131,6 +131,24 @@ class TeamComponentResolverServiceTest {
         assertFalse(resolver.belongsToTeam(manual, "2026-SEM1-IT01-02"));
     }
 
+    @Test
+    void batchOwnershipFollowsTheCountsForTeamRuleWithOneHistoryQuery() {
+        when(historyRepository.findFileNamesByIdIn(Set.of(1L, 2L, 3L))).thenReturn(List.of(
+            new EvaluationHistoryFileNameDTO(1L, "[SDD] G01 - " + TEAM_CODE + " | Name"),
+            new EvaluationHistoryFileNameDTO(2L, "[SDD] G02 - 2026-SEM1-IT01-02 | Name")));
+        // History 3 no longer exists: its owner can't be resolved, so it counts.
+
+        TraceComponent manualOther = codeComponent("notes.md");
+        manualOther.setSourceRef(TeamComponentResolverService.manualTeamRef("2026-SEM1-IT01-02"));
+        List<TraceComponent> components = List.of(historyComponent(1L), historyComponent(2L), historyComponent(3L),
+            codeComponent(TEAM_CODE + " - src/App.java"), manualOther, historyComponent(null));
+
+        var ownership = resolver.ownership(TEAM_CODE.toLowerCase(),
+            components.stream().map(TraceComponent::getSourceHistoryId).toList());
+
+        assertEquals(List.of(true, false, true, true, false, true), components.stream().map(ownership::counts).toList());
+    }
+
     private static TraceComponent historyComponent(Long historyId) {
         TraceComponent component = new TraceComponent();
         component.setDocType(DocType.SDD);

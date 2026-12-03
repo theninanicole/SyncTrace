@@ -1,6 +1,7 @@
 package com.ieee.evaluator.synctrace.validation.service;
 
 import com.ieee.evaluator.synctrace.model.ContinuityFinding;
+import com.ieee.evaluator.synctrace.service.TraceabilityClusterService;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -23,7 +24,33 @@ public final class FindingFingerprint {
         return of(finding.getTeamCode(), finding.getGoalId(),
             finding.getDocTypeFrom() == null ? null : finding.getDocTypeFrom().name(),
             finding.getDocTypeTo() == null ? null : finding.getDocTypeTo().name(),
-            finding.getDescription());
+            identity(finding));
+    }
+
+    /**
+     * AI goal-review findings are worded differently on every run, so they are identified by
+     * their category and the components they name (the same gap on the same components is the
+     * same gap). A missing requirement may name no component; its text is used then. Rule
+     * findings keep using their deterministic description.
+     */
+    private static String identity(ContinuityFinding finding) {
+        String category = finding.getCategory();
+        if (category == null || !TraceabilityClusterService.GapCategory.AI.contains(category)) {
+            return TraceabilityClusterService.earlierRuleText(finding.getDescription());
+        }
+        String components = finding.getComponents();
+        if (components != null && (TraceabilityClusterService.GapCategory.MISSING_REQUIREMENT.equals(category)
+                || components.matches("(?s).*\\bobjective:\\d+:[A-Z_]+.*"))) {
+            // A missing requirement is the transaction (and kind) that lacks it; the related components
+            // listed beside it may differ between runs and don't change which gap it is.
+            String markers = java.util.Arrays.stream(components.split(","))
+                .map(String::trim).filter(c -> c.startsWith("objective:"))
+                .collect(java.util.stream.Collectors.joining(","));
+            if (!markers.isEmpty()) components = markers;
+        }
+        return "ai:" + category + ":" + (components == null || components.isBlank()
+            ? finding.getDescription()
+            : components);
     }
 
     public static String of(String teamCode, Long goalId, String docTypeFrom, String docTypeTo, String description) {

@@ -1933,16 +1933,9 @@
   color: var(--text-muted);
 }
 
-.stm-coverage__note {
-  grid-column: 1 / -1;
-  margin: 0;
-  font-size: 0.72rem;
-  color: var(--warn);
-  text-align: center;
-}
-
-.stm-coverage__note--ok {
-  color: var(--ok);
+/* Goal-sourced stages show counts only (no coverage %). */
+.stm-coverage--counts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 /* ── Add Component dialog form ───────────────────────────────────────────── */
@@ -1989,12 +1982,6 @@
   width: 28px;
   height: 28px;
   padding: 0;
-}
-
-.stm-coverage__note {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
 }
 
 .stm-component-card__actions {

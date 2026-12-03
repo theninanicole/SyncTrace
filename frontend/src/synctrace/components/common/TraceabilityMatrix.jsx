@@ -101,21 +101,11 @@ function TraceabilityMatrix({
 
           {filteredRows.map((row) => {
             const hasAnalysisRun = Boolean(analysisStatus?.lastAnalyzedAt);
-            const requiredDocTypes = row.activeDocTypes || visibleDocColumns.map((column) => column.key);
-            const missingDocTypes = requiredDocTypes.filter((docType) => (row.cells[docType] || []).length === 0);
             const issues = row.validationIssues || [];
-            // Passed needs a completed analysis, every active document type mapped,
-            // and no continuity findings for this goal. Mapping alone is not enough.
-            const complete = hasAnalysisRun
-              && requiredDocTypes.length > 0
-              && missingDocTypes.length === 0
-              && issues.length === 0;
-            const failReasons = [
-              ...(missingDocTypes.length
-                ? [`Missing ${missingDocTypes.map((docType) => (docType === 'IMPLEMENTATION' ? 'CODE' : docType)).join(', ')}`]
-                : []),
-              ...issues,
-            ];
+            // Failed if the goal has open findings (an unmapped goal or a missing reached stage
+            // is a finding too), Passed otherwise. Dismissed findings don't count.
+            const complete = hasAnalysisRun && issues.length === 0;
+            const failReasons = issues;
             const goalDetails = [
               row.description,
               ...(row.specificDescriptions?.length

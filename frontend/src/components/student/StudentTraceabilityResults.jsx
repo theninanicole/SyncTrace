@@ -5,10 +5,12 @@ import ComponentDetailModal from '../../synctrace/components/teacher/ComponentDe
 import { useTraceabilityResultsData } from '../../synctrace/hooks/useTraceabilityResultsData';
 import { useAiContinuityAnalysis } from '../../synctrace/hooks/useAiContinuityAnalysis';
 import ExportReportButton from '../../synctrace/components/common/ExportReportButton';
+import CoverageVersionStatus from '../../synctrace/components/common/CoverageVersionStatus';
 import ToastMessage from '../common/ToastMessage';
 import { useToast } from '../../hooks/useToast';
 import '../../synctrace/pages/teacher/SourceCodePage.css';
 import '../../synctrace/pages/teacher/TraceabilityResultsPage.css';
+import LoadingModal from '../common/LoadingModal';
 
 function StudentTraceabilityResults({ teamCode }) {
   const { toast, showToast, hideToast } = useToast();
@@ -17,6 +19,7 @@ function StudentTraceabilityResults({ teamCode }) {
     loading,
     rows,
     metrics,
+    coverageVersions,
     aiIssues,
     analysisStatus,
     setAiFindings,
@@ -57,16 +60,13 @@ function StudentTraceabilityResults({ teamCode }) {
         </div>
       </div>
 
-      {runningAiAnalysis && (
-        <div className="sc-progress" style={{ marginBottom: '1rem' }}>
-          <div className="sc-progress-bar">
-            <div className="sc-progress-fill" style={{ width: `${aiProgress.percent}%` }} />
-          </div>
-          <div className="sc-progress-text">
-            {aiProgress.step}: {aiProgress.message} ({aiProgress.percent}%)
-          </div>
-        </div>
-      )}
+      <LoadingModal
+        isOpen={runningAiAnalysis}
+        title="Running AI Analysis"
+        step={aiProgress.step}
+        message={aiProgress.message}
+        percent={aiProgress.percent}
+      />
 
       {!teamCode ? (
         <div className="student-traceability-locked">
@@ -105,6 +105,9 @@ function StudentTraceabilityResults({ teamCode }) {
           <div className="tp-summary student-traceability-summary">
             <div className="tp-summary__text">
               <CircleAlert size={15} aria-hidden="true" /> {metrics.missingCells} gap{metrics.missingCells !== 1 ? 's' : ''} · {rows.length} goal{rows.length !== 1 ? 's' : ''}
+            </div>
+            <div className="tp-summary__actions">
+              <CoverageVersionStatus versions={coverageVersions} />
             </div>
           </div>
 

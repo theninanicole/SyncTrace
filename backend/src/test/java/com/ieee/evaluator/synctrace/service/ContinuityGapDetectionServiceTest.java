@@ -22,7 +22,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -66,7 +69,7 @@ class ContinuityGapDetectionServiceTest {
 
         lenient().when(mappingRepository.findByGoalIdIn(anyCollection())).thenReturn(mappings);
         lenient().when(componentRepository.findAllById(anyIterable())).thenReturn(components);
-        lenient().when(teamComponentResolver.countsForTeam(any(), anyString())).thenReturn(true);
+        lenient().when(teamComponentResolver.ownership(any(), any())).thenReturn(new TeamComponentResolverService.TeamOwnership(null, java.util.Map.of()));
         lenient().when(findingRepository.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         lenient().when(analysisRunRepository.findByTeamCodeIgnoreCase(anyString())).thenReturn(Optional.empty());
     }
@@ -80,7 +83,7 @@ class ContinuityGapDetectionServiceTest {
         List<ContinuityFinding> findings = service.detectGaps(TEAM_CODE, null);
 
         assertTrue(findings.stream().anyMatch(f ->
-            f.getDocTypeTo() == DocType.SRS && f.getDescription().contains("no mapped SRS")));
+            f.getDocTypeTo() == DocType.SRS && f.getDescription().contains("no mapped use case diagram, activity diagram or wireframe")));
         // Missing SRS is reported once, not once per required SRS kind as well.
         assertEquals(1, findings.stream().filter(f -> f.getDocTypeTo() == DocType.SRS).count());
         findings.forEach(f -> assertEquals(TEAM_CODE, f.getTeamCode()));
@@ -195,64 +198,84 @@ class ContinuityGapDetectionServiceTest {
     }
 
     @Test
-    void useCaseNeedsItsOwnClassSequenceAndTestCaseCounterparts() {
-        SmartGoal goal = goal(1L, SmartGoal.GoalKind.GENERAL, null);
+    void anUnchangedGapKeepsItsRecommendationWhenDetectedAgain() {
+        SmartGoal goal = goal(3L, SmartGoal.GoalKind.GENERAL, null);
         stubTeamGoals(goal);
-        mapFullSrs(goal, 100L, "login");
-        // A matching SDD component exists, but only as a UI design: before, this passed the
-        // SRS -> SDD check; now the use case still needs a class and a sequence diagram.
-        map(goal, component(110L, DocType.SDD, ArtifactKind.UI, "login wireframe screen"));
-        map(goal, component(111L, DocType.SDD, ArtifactKind.CLASS, "login controller"));
-        map(goal, component(120L, DocType.STD, ArtifactKind.TEST_CASE, "login test"));
+        ContinuityFinding previous = new ContinuityFinding();
+        previous.setId(99L);
+        previous.setTeamCode(TEAM_CODE);
+        previous.setGoalId(3L);
+        previous.setDocTypeFrom(DocType.PROPOSAL);
+        previous.setDocTypeTo(DocType.SRS);
+        previous.setDescription("SMART Goal has no mapped components.");
+        previous.setCategory(TraceabilityClusterService.GapCategory.UNMAPPED_GOAL);
+        com.ieee.evaluator.synctrace.model.DiagnosticRecommendation rec = new com.ieee.evaluator.synctrace.model.DiagnosticRecommendation();
+        rec.setFindingId(99L);
+        rec.setRootCause("This happened because nothing was mapped.");
+        rec.setRecommendation("Map a use case to this goal.");
+        rec.setPriority("HIGH");
+        when(findingRepository.findByGoalId(3L)).thenReturn(List.of(previous));
+        when(recommendationRepository.findByFindingIdIn(List.of(99L))).thenReturn(List.of(rec));
+        when(findingRepository.saveAll(anyList())).thenAnswer(invocation -> {
+            List<ContinuityFinding> saved = invocation.getArgument(0);
+            saved.forEach(f -> f.setId(100L));
+            return saved;
+        });
 
-        List<String> descriptions = service.detectGaps(TEAM_CODE, null).stream()
-            .map(ContinuityFinding::getDescription)
-            .toList();
+        service.detectGaps(TEAM_CODE, 3L);
 
-        assertEquals(List.of("Use case 'login use case' has no corresponding sequence diagram (SDD)."), descriptions);
+        org.mockito.ArgumentCaptor<List<com.ieee.evaluator.synctrace.model.DiagnosticRecommendation>> copies =
+            org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(recommendationRepository).saveAll(copies.capture());
+        assertEquals(1, copies.getValue().size());
+        assertEquals(100L, copies.getValue().get(0).getFindingId());
+        assertEquals("Map a use case to this goal.", copies.getValue().get(0).getRecommendation());
     }
 
     @Test
-    void counterpartMustMatchTheSourceComponentNotJustExist() {
-        SmartGoal goal = goal(1L, SmartGoal.GoalKind.GENERAL, null);
-        stubTeamGoals(goal);
-        TraceComponent useCase = component(100L, DocType.SRS, ArtifactKind.USE_CASE, "checkout order");
-        useCase.setCodeName("UC-02");
-        map(goal, useCase);
-        map(goal, component(101L, DocType.SRS, ArtifactKind.ACTIVITY, "checkout activity"));
-        map(goal, component(102L, DocType.SRS, ArtifactKind.WIREFRAME, "checkout wireframe"));
-        map(goal, component(110L, DocType.SDD, ArtifactKind.CLASS, "profile settings"));
-        map(goal, component(111L, DocType.SDD, ArtifactKind.SEQUENCE, "checkout sequence"));
-        map(goal, component(112L, DocType.SDD, ArtifactKind.UI, "checkout screen"));
+    void aiFindingsAreSavedWithCategoryAndComponentsAndUnreviewedGoalsCannotPass() {
+        SmartGoal reviewed = goal(1, SmartGoal.GoalKind.GENERAL, null);
+        SmartGoal notReviewed = goal(2, SmartGoal.GoalKind.GENERAL, null);
+        stubTeamGoals(reviewed, notReviewed);
+        mapFullSrs(reviewed, 100L, "login");
+        mapFullSrs(notReviewed, 200L, "report");
 
-        List<ContinuityFinding> findings = service.detectGaps(TEAM_CODE, null);
+        GoalGapReviewService review = mock(GoalGapReviewService.class);
+        when(review.review(anyString(), anyList(), any(), any())).thenReturn(new GoalGapReviewService.Outcome(
+            Map.of(1L, List.of(new GoalGapReviewService.AiGap(TraceabilityClusterService.GapCategory.CONTRADICTION,
+                ContinuityFinding.Severity.HIGH, DocType.SRS, DocType.SRS, List.of("UC-01", "WF-01"),
+                "UC-01 allows guests but WF-01 requires login."))),
+            Set.of(2L), "OpenAI API key is not configured."));
+        service.setGoalGapReviewService(review);
 
-        assertTrue(findings.stream().anyMatch(f -> f.getDocTypeFrom() == DocType.SRS
-            && f.getDocTypeTo() == DocType.SDD
-            && f.getDescription().equals("Use case 'checkout order' (UC-02) has no corresponding class diagram (SDD).")));
-        // STD and IMPLEMENTATION are not being mapped yet, so those counterparts aren't required.
-        assertTrue(findings.stream().noneMatch(f -> f.getDescription().contains("sequence diagram")));
-        assertTrue(findings.stream().noneMatch(f -> f.getDocTypeTo() == DocType.STD));
+        ContinuityGapDetectionService.Result result = service.detect(TEAM_CODE, null, "session-1");
+
+        ContinuityFinding contradiction = result.findings().stream()
+            .filter(f -> TraceabilityClusterService.GapCategory.CONTRADICTION.equals(f.getCategory())).findFirst().orElseThrow();
+        assertEquals(1L, contradiction.getGoalId());
+        assertEquals("UC-01,WF-01", contradiction.getComponents());
+        ContinuityFinding incomplete = result.findings().stream()
+            .filter(f -> TraceabilityClusterService.GapCategory.REVIEW_INCOMPLETE.equals(f.getCategory())).findFirst().orElseThrow();
+        assertEquals(2L, incomplete.getGoalId());
+        assertEquals(1, result.reviewedGoals());
+        assertEquals(1, result.reviewFailedGoals());
     }
 
     @Test
-    void classDiagramNeedsMatchingImplementationOnceCodeIsMapped() {
+    void aGoalWithAnSddNeedsUiClassSequenceAndDataDesigns() {
         SmartGoal goal = goal(1L, SmartGoal.GoalKind.GENERAL, null);
         stubTeamGoals(goal);
-        mapFullSrs(goal, 100L, "login");
-        map(goal, component(110L, DocType.SDD, ArtifactKind.CLASS, "login service"));
-        map(goal, component(111L, DocType.SDD, ArtifactKind.SEQUENCE, "login sequence"));
-        map(goal, component(112L, DocType.SDD, ArtifactKind.UI, "login wireframe screen"));
-        map(goal, component(130L, DocType.IMPLEMENTATION, ArtifactKind.IMPL_OO, "ReportExporter.java"));
+        map(goal, component(10L, DocType.SRS, ArtifactKind.USE_CASE, "UC-01"));
+        map(goal, component(11L, DocType.SRS, ArtifactKind.ACTIVITY, "AD-01"));
+        map(goal, component(12L, DocType.SRS, ArtifactKind.WIREFRAME, "WF-01"));
+        map(goal, component(20L, DocType.SDD, ArtifactKind.CLASS, "CD-01"));
+        map(goal, component(21L, DocType.SDD, ArtifactKind.SEQUENCE, "SD-01"));
 
-        List<ContinuityFinding> findings = service.detectGaps(TEAM_CODE, null);
+        List<String> missing = service.detectGaps(TEAM_CODE, null).stream()
+            .filter(f -> "MISSING_COMPONENT".equals(f.getCategory()))
+            .map(ContinuityFinding::getDescription).toList();
 
-        List<String> counterpartFindings = findings.stream()
-            .map(ContinuityFinding::getDescription)
-            .filter(d -> d.contains("has no corresponding "))
-            .toList();
-        assertEquals(List.of("Class diagram 'login service' has no corresponding OO implementation (IMPLEMENTATION)."),
-            counterpartFindings);
+        assertEquals(List.of("SMART Goal has no mapped UI design.", "SMART Goal has no mapped ERD/data design."), missing);
     }
 
     private void stubTeamGoals(SmartGoal... goals) {

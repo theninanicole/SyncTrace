@@ -63,7 +63,6 @@ function MappingControls({
   const missingLabel = loading ? 'Loading…' : 'Removed component';
   const sourceById = new Map(sourceItems.map((i) => [i.id, i]));
   const targetById = new Map(targetItems.map((i) => [i.id, i]));
-  const isProposalStage = stage.sourceType === 'PROPOSAL';
 
   const selectedSource = selectedSourceId ? sourceById.get(selectedSourceId) : null;
   const selectedSourceMappings = mappingsForStage.filter((m) => m.sourceId === selectedSourceId);
@@ -77,7 +76,7 @@ function MappingControls({
   return (
     <div className="stm-controls">
       {coverage && (
-        <div className="stm-coverage" aria-label={`${stage.label} coverage`}>
+        <div className={`stm-coverage ${sourceIsGoal ? 'stm-coverage--counts' : ''}`} aria-label={`${stage.label} coverage`}>
           <div className="stm-coverage__stat">
             <span className="stm-coverage__value">{coverage.total}</span>
             <span className="stm-coverage__label">{sourceIsGoal ? 'SMART Goals' : 'Sources'}</span>
@@ -90,14 +89,12 @@ function MappingControls({
             <span className="stm-coverage__value">{coverage.unmapped}</span>
             <span className="stm-coverage__label">Unmapped</span>
           </div>
-          <div className="stm-coverage__stat">
-            <span className="stm-coverage__value">{coverage.percent}%</span>
-            <span className="stm-coverage__label">{sourceIsGoal ? 'Goal coverage' : 'Coverage'}</span>
-          </div>
-          {isProposalStage && coverage.total > 0 && (
-            <p className={`stm-coverage__note ${coverage.percent >= 90 ? 'stm-coverage__note--ok' : ''}`}>
-              {coverage.percent >= 90 ? 'Meets' : 'Below'} 90% target
-            </p>
+          {/* SMART Goal coverage is measured on the Metrics page (T2), after an analysis. */}
+          {!sourceIsGoal && (
+            <div className="stm-coverage__stat">
+              <span className="stm-coverage__value">{coverage.percent}%</span>
+              <span className="stm-coverage__label">Coverage</span>
+            </div>
           )}
         </div>
       )}

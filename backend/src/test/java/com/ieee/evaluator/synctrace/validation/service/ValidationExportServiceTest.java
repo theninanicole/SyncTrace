@@ -114,7 +114,7 @@ class ValidationExportServiceTest {
     void zipHasTheTargetSummaryAndOneRawCsvPerSource() throws Exception {
         Map<String, String> files = unzip(exportService.exportZip(ValidationFilter.allTime(List.of())));
 
-        assertEquals(List.of("summary.csv", "run_times.csv", "ai_suggestions.csv",
+        assertEquals(List.of("summary.csv", "run_times.csv", "goal_coverage_versions.csv", "ai_suggestions.csv",
             "finding_reviews.csv", "diagnosis_coverage.csv", "review_sessions.csv"), new ArrayList<>(files.keySet()));
 
         String[] summary = files.get("summary.csv").replace("\uFEFF", "").split("\r\n");
@@ -125,7 +125,7 @@ class ValidationExportServiceTest {
         assertEquals("1", row.get(header.indexOf("t1_runs")));
         assertEquals("12", row.get(header.indexOf("t1_max_s")));
         assertEquals("true", row.get(header.indexOf("t1_met")));
-        // T2 is read live from the saved matrix; with no matrix service here it has no data.
+        // T2 reads the coverage versions; with no history service here it has no data.
         assertTrue(header.contains("t2_goal_coverage_pct"));
         assertEquals("", row.get(header.indexOf("t2_goal_coverage_pct")));
         assertEquals("0", row.get(header.indexOf("t2_goals")));
@@ -164,10 +164,10 @@ class ValidationExportServiceTest {
     void workbookHasASummarySheetAndOneSheetPerTarget() throws Exception {
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(
                 exportService.exportExcel(ValidationFilter.allTime(List.of()))))) {
-            assertEquals(7, workbook.getNumberOfSheets());
+            assertEquals(8, workbook.getNumberOfSheets());
             assertEquals("Summary", workbook.getSheetAt(0).getSheetName());
-            List<String> targets = List.of("T1", "T3", "T4", "T5", "T6", "T7");
-            for (int i = 1; i <= 6; i++) {
+            List<String> targets = List.of("T1", "T2", "T3", "T4", "T5", "T6", "T7");
+            for (int i = 1; i <= 7; i++) {
                 String name = workbook.getSheetAt(i).getSheetName();
                 assertTrue(name.startsWith(targets.get(i - 1)), name);
             }

@@ -23,6 +23,7 @@ import TeamSelect from '../../components/common/TeamSelect';
 import { useSelectedTeam } from '../../hooks/useSelectedTeam';
 import './SourceCodePage.css';
 import './TraceabilityMappingPage.css';
+import LoadingModal from '../../../components/common/LoadingModal';
 
 function generateSessionId() {
   return crypto.randomUUID
@@ -427,16 +428,13 @@ function SourceCodePage({ onProgressRefresh, teamCode: lockedTeamCode = null }) 
           </div>
         )}
 
-        {ingesting && (
-          <div className="sc-progress">
-            <div className="sc-progress-bar">
-              <div className="sc-progress-fill" style={{ width: `${ingestionProgress.percent}%` }} />
-            </div>
-            <div className="sc-progress-text">
-              {ingestionProgress.step}: {ingestionProgress.message} ({ingestionProgress.percent}%)
-            </div>
-          </div>
-        )}
+        <LoadingModal
+          isOpen={ingesting}
+          title="Ingesting Source Code"
+          step={ingestionProgress.step}
+          message={ingestionProgress.message}
+          percent={ingestionProgress.percent}
+        />
 
         {ingestedComponents.length > 0 && (
           <div className="sc-components">
@@ -485,16 +483,13 @@ function SourceCodePage({ onProgressRefresh, teamCode: lockedTeamCode = null }) 
           </button>
         </div>
 
-        {analyzing && (
-          <div className="sc-progress">
-            <div className="sc-progress-bar">
-              <div className="sc-progress-fill" style={{ width: `${alignmentProgress.percent}%` }} />
-            </div>
-            <div className="sc-progress-text">
-              {alignmentProgress.step}: {alignmentProgress.message} ({alignmentProgress.percent}%)
-            </div>
-          </div>
-        )}
+        <LoadingModal
+          isOpen={analyzing}
+          title="Running Alignment Analysis"
+          step={alignmentProgress.step}
+          message={alignmentProgress.message}
+          percent={alignmentProgress.percent}
+        />
 
         {findings.length > 0 && (
           <div className="sc-findings">

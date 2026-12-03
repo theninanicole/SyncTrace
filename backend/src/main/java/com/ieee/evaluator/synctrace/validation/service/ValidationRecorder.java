@@ -39,6 +39,14 @@ public class ValidationRecorder {
         this.reviewSessionService = reviewSessionService;
     }
 
+    // T2 coverage versions; optional for the same reason.
+    private GoalCoverageHistoryService goalCoverageHistoryService;
+
+    @Autowired(required = false)
+    void setGoalCoverageHistoryService(GoalCoverageHistoryService goalCoverageHistoryService) {
+        this.goalCoverageHistoryService = goalCoverageHistoryService;
+    }
+
     @Autowired
     public ValidationRecorder(ValidationEventRepository eventRepository, StageSessionService stageSessionService,
             CoverageService coverageService, ValidationSummaryService summaryService) {
@@ -89,6 +97,13 @@ public class ValidationRecorder {
             coverageService.record(teamId.trim(), analysisRunId, recommendationStatus, at);
             summaryService.refreshTeam(teamId);
         });
+    }
+
+    /** T2: a team-wide Analyze run finished; save the team's coverage as its next version. */
+    public void recordGoalCoverageVersion(String teamId, String analysisRunId) {
+        if (goalCoverageHistoryService == null || teamId == null || teamId.isBlank()) return;
+        Instant at = now();
+        submit("goal coverage version", () -> goalCoverageHistoryService.record(teamId.trim(), analysisRunId, at));
     }
 
     /** M4 heartbeat; {@code at} is when the request arrived, not when the write runs. */

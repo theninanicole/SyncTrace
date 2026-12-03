@@ -53,29 +53,6 @@
   cursor: not-allowed;
 }
 
-.sc-progress {
-  margin: 1rem 0;
-}
-
-.sc-progress-bar {
-  height: 8px;
-  background: var(--line-soft);
-  border-radius: 4px;
-  overflow: hidden;
-  margin-bottom: 0.5rem;
-}
-
-.sc-progress-fill {
-  height: 100%;
-  background: var(--brand);
-  transition: width 0.3s ease;
-}
-
-.sc-progress-text {
-  font-size: 0.875rem;
-  color: var(--text-muted);
-}
-
 .sc-components {
   margin-top: 1rem;
 }

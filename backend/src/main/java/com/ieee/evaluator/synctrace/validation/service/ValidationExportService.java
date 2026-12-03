@@ -42,6 +42,9 @@ public class ValidationExportService {
     private static final List<String> REVIEW_HEADERS = List.of("id", "team_id", "fingerprint", "finding_id",
         "analysis_run_id", "goal_id", "doc_type_from", "doc_type_to", "severity", "description", "decision",
         "reason", "decided_at", "revoked_at");
+    private static final List<String> COVERAGE_VERSION_HEADERS = List.of("id", "team_id", "version", "status",
+        "goal_coverage_pct", "goals", "active_stages", "covered_cells", "total_cells", "fully_covered_goals",
+        "partial_goals", "unmapped_goals", "stage_coverage", "mapping_hash", "analysis_run_id", "created_at");
     private static final List<String> REVIEW_SESSION_HEADERS = List.of("id", "team_id", "teacher_user_id",
         "started_at", "last_activity_at", "ended_at", "end_reason", "duration_ms");
 
@@ -78,22 +81,21 @@ public class ValidationExportService {
         return List.of(
             summaryTable("summary.csv", result),
             eventsTable("run_times.csv", data.events(), e -> T1_METRICS.contains(e.getMetricCode()) || "M8".equals(e.getMetricCode())),
+            coverageVersionsTable("goal_coverage_versions.csv", targetsService.coverageVersions(result)),
             suggestionsTable("ai_suggestions.csv", data.suggestions()),
             reviewsTable("finding_reviews.csv", data.reviews()),
             coverageTable("diagnosis_coverage.csv", data.analysisCoverage()),
             reviewSessionsTable("review_sessions.csv", data.reviewSessions()));
     }
 
-    /**
-     * Summary sheet plus one sheet per recorded target (T1, T3 … T7). T2 is read live from the
-     * saved matrix, so it has no record sheet; its values are in the summary.
-     */
+    /** Summary sheet plus one sheet per target (T1 … T7); T2's sheet is its coverage versions. */
     public List<Table> sheetsFor(ValidationFilter filter) {
         MeasurableTargetsService.Dataset data = targetsService.load(filter);
         MeasurableTargetsService.Result result = targetsService.summarize(filter, data);
         return List.of(
             summaryTable("Summary", result),
             eventsTable("T1 Run times", data.events(), e -> T1_METRICS.contains(e.getMetricCode())),
+            coverageVersionsTable("T2 Coverage versions", targetsService.coverageVersions(result)),
             suggestionsTable("T3 AI suggestions", data.suggestions()),
             reviewsTable("T4 Finding reviews", data.reviews()),
             coverageTable("T5 Diagnosis coverage", data.analysisCoverage()),
@@ -103,7 +105,8 @@ public class ValidationExportService {
 
     private static final List<String> SUMMARY_HEADERS = List.of("team_id",
         "t1_runs", "t1_latest_s", "t1_avg_s", "t1_max_s", "t1_over_limit", "t1_failed", "t1_met",
-        "t2_goal_coverage_pct", "t2_goals", "t2_active_stages", "t2_covered_cells", "t2_total_cells", "t2_met",
+        "t2_goal_coverage_pct", "t2_goals", "t2_active_stages", "t2_covered_cells", "t2_total_cells",
+        "t2_versions", "t2_initial_pct", "t2_latest_on_initial_stages_pct", "t2_latest_status", "t2_scored_teams", "t2_awaiting_analysis_teams", "t2_not_updated_teams", "t2_met",
         "t3_acceptance_rate", "t3_accepted", "t3_edited", "t3_rejected", "t3_met",
         "t4_precision_pct", "t4_confirmed", "t4_dismissed", "t4_unreviewed", "t4_met",
         "t5_diagnosis_coverage_pct", "t5_gaps_with_both", "t5_gaps", "t5_latest_run_pct", "t5_met",
@@ -126,7 +129,10 @@ public class ValidationExportService {
             seconds(t1.getMaxMs()), t1.getOverLimit(), t1.getFailed(), t1.getTargetMet()));
         TargetSummary t2 = team.target(MeasurableTargetsCalculator.T2);
         row.addAll(Arrays.asList(t2.getValuePct(), t2.getCount(), t2.getDetails().get("activeStages"),
-            t2.getDetails().get("coveredCells"), t2.getDetails().get("totalCells"), t2.getTargetMet()));
+            t2.getDetails().get("coveredCells"), t2.getDetails().get("totalCells"), t2.getDetails().get("versions"),
+            t2.getDetails().get("initialPct"), t2.getDetails().get("latestOnInitialStagesPct"),
+            t2.getDetails().get("latestStatus"), t2.getDetails().get("correctedTeams"),
+            t2.getDetails().get("awaitingAnalysisTeams"), t2.getDetails().get("uncorrectedTeams"), t2.getTargetMet()));
         TargetSummary t3 = team.target(MeasurableTargetsCalculator.T3);
         row.addAll(Arrays.asList(t3.getValuePct(), t3.getDetails().get("accepted"), t3.getDetails().get("edited"),
             t3.getDetails().get("rejected"), t3.getTargetMet()));
@@ -179,6 +185,16 @@ public class ValidationExportService {
             s.getResultingLinkCount(), instant(s.getWithdrawnAt()), s.getWithdrawnReason(),
             s.isSystemRejected())).toList();
         return new Table(name, SUGGESTION_HEADERS, rows);
+    }
+
+    /** Every T2 coverage version (one per Analyze run) of the teams in the export, all time. */
+    Table coverageVersionsTable(String name, List<GoalCoverageVersion> versions) {
+        List<List<Object>> rows = versions.stream().map(v -> Arrays.<Object>asList(
+            v.getId(), v.getTeamId(), v.getVersion(), v.getStatus(), v.coveragePct(), v.getGoals(),
+            v.getActiveStages(), v.getCoveredCells(), v.getTotalCells(), v.getFullyCoveredGoals(),
+            v.getPartialGoals(), v.getUnmappedGoals(), v.getStageCoverage(), v.getMappingHash(), v.getAnalysisRunId(),
+            v.getCreatedAt())).toList();
+        return new Table(name, COVERAGE_VERSION_HEADERS, rows);
     }
 
     Table coverageTable(String name, List<AnalysisCoverage> coverage) {

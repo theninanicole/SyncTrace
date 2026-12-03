@@ -87,6 +87,8 @@ class ValidationMetricsEndToEndTest {
         when(ai.getProviderName()).thenReturn("openai");
         try {
             when(ai.complete(anyString())).thenAnswer(invocation -> answer(invocation.getArgument(0)));
+            when(ai.completeWithImages(anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> answer(invocation.getArgument(0)));
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -96,6 +98,9 @@ class ValidationMetricsEndToEndTest {
     /** Answers each kind of SyncTrace prompt the way a well-behaved model would. */
     static String answer(String prompt) throws InterruptedException {
         Thread.sleep(SIMULATED_AI_MS);
+        if (prompt.contains("You review the traceability of ONE SMART Goal")) {
+            return "{\"objectives\":[],\"unrelated\":[],\"contradictions\":[]}";
+        }
         if (prompt.contains("Return only a JSON array of likely traceability mappings")) {
             String sources = prompt.substring(prompt.indexOf("Sources:\n") + 9, prompt.indexOf("Targets:\n"));
             String sourceId = sources.split(":", 2)[0].trim();

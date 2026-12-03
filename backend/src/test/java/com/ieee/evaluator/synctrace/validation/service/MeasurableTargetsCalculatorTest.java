@@ -162,7 +162,17 @@ class MeasurableTargetsCalculatorTest {
         java.util.Map<com.ieee.evaluator.synctrace.model.TraceComponent.DocType,
             List<com.ieee.evaluator.synctrace.model.TraceComponent>> cells = new java.util.EnumMap<>(
                 com.ieee.evaluator.synctrace.model.TraceComponent.DocType.class);
-        for (var docType : mapped) cells.put(docType, List.of(new com.ieee.evaluator.synctrace.model.TraceComponent()));
+        // Every required kind of each stage, so the stage counts as covered.
+        for (var docType : mapped) {
+            var kinds = com.ieee.evaluator.synctrace.service.TraceabilityClusterService.requiredKinds(docType);
+            cells.put(docType, kinds.isEmpty()
+                ? List.of(new com.ieee.evaluator.synctrace.model.TraceComponent())
+                : kinds.stream().map(kind -> {
+                    var component = new com.ieee.evaluator.synctrace.model.TraceComponent();
+                    component.setArtifactKind(kind);
+                    return component;
+                }).toList());
+        }
         return new com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster(goal, List.of(), cells);
     }
 
@@ -186,6 +196,58 @@ class MeasurableTargetsCalculatorTest {
         assertEquals(50.0, t2.getValuePct());
         assertEquals(90.0, t2.getTarget());
         assertEquals(Boolean.FALSE, t2.getTargetMet());
+    }
+
+    @Test
+    void aGoalMissingARequiredComponentIsNotFullyCovered() {
+        var SRS = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SRS;
+        var SDD = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SDD;
+        var complete = row(1, SRS, SDD);
+        // Same goal, but its SDD has no sequence diagram.
+        var cells = new java.util.EnumMap<>(complete.componentsByDocType());
+        cells.put(SDD, complete.components(SDD).stream()
+            .filter(c -> c.getArtifactKind() != com.ieee.evaluator.synctrace.model.ArtifactKind.SEQUENCE).toList());
+        var missingSequence = new com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster(
+            complete.primary(), List.of(), cells);
+
+        var coverage = MeasurableTargetsCalculator.GoalCoverage.of(List.of(missingSequence), java.util.EnumSet.of(SRS, SDD));
+        assertEquals(1, coverage.coveredCells());
+        assertEquals(0, coverage.fullyCoveredGoals());
+        assertEquals(1, coverage.partialGoals());
+        assertEquals(0, coverage.unmappedGoals());
+    }
+
+    private static com.ieee.evaluator.synctrace.model.ContinuityFinding gap(long goalId, String category,
+            com.ieee.evaluator.synctrace.model.TraceComponent.DocType to) {
+        var finding = new com.ieee.evaluator.synctrace.model.ContinuityFinding();
+        finding.setGoalId(goalId);
+        finding.setCategory(category);
+        finding.setDocTypeTo(to);
+        return finding;
+    }
+
+    @Test
+    void aStageCountsOnlyWhenItsComponentsRealizeTheGoal() {
+        var SRS = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SRS;
+        var SDD = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SDD;
+        var stages = java.util.EnumSet.of(SRS, SDD);
+        var rows = List.of(row(1, SRS, SDD), row(2, SRS, SDD), row(3, SRS, SDD));
+        var open = List.of(
+            gap(1, "UNRELATED_COMPONENT", SDD),        // G1: a mapped design is about another feature
+            gap(2, "DOWNSTREAM_OMISSION", SDD),        // G2: no design carries one of its transactions
+            gap(2, "MISSING_COMPONENT", SDD));         // rule gaps are judged by the kinds themselves
+        var coverage = MeasurableTargetsCalculator.GoalCoverage.of(rows, stages, open);
+        assertEquals(4, coverage.coveredCells(), "G1 SRS, G2 SRS, G3 SRS + SDD");
+        assertEquals(1, coverage.fullyCoveredGoals());
+        assertEquals(2, coverage.partialGoals());
+        assertEquals(java.util.Map.of("SRS", 3, "SDD", 1),
+            MeasurableTargetsCalculator.GoalCoverage.coveredByStage(rows, stages, open));
+
+        // A goal whose AI review didn't finish can't be confirmed in any stage.
+        var incomplete = MeasurableTargetsCalculator.GoalCoverage.of(List.of(row(1, SRS)),
+            java.util.EnumSet.of(SRS), List.of(gap(1, "REVIEW_INCOMPLETE", SRS)));
+        assertEquals(0, incomplete.coveredCells());
+        assertEquals(1, incomplete.partialGoals());
     }
 
     @Test
@@ -219,7 +281,126 @@ class MeasurableTargetsCalculatorTest {
     @Test
     void goalCoverageIsListedSecond() {
         List<TargetSummary> targets = calculator.withGoalCoverage(List.of(
-            calculator.runTimes(List.of()), calculator.suggestions(List.of())), MeasurableTargetsCalculator.GoalCoverage.NONE);
+            calculator.runTimes(List.of()), calculator.suggestions(List.of())), MeasurableTargetsCalculator.CoverageHistory.NONE);
         assertEquals(List.of("T1", "T2", "T3"), targets.stream().map(TargetSummary::getCode).toList());
+    }
+
+    // ── T2 version history ──────────────────────────────────────────────────
+
+    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion version(
+            int number, String status, int covered, int total, String stages) {
+        var v = new com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion();
+        v.setTeamId("TEAM-A");
+        v.setVersion(number);
+        v.setStatus(status);
+        v.setGoals(5);
+        v.setActiveStages(total / 5);
+        v.setCoveredCells(covered);
+        v.setTotalCells(total);
+        v.setStageCoverage(stages);
+        v.setCreatedAt(T0.plusSeconds(60L * number));
+        return v;
+    }
+
+    @Test
+    void versionsAreLabelledAgainstThePreviousVersionsStages() {
+        var label = (java.util.function.BiFunction<String, String, String>) (before, after) ->
+            com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion.label(
+                before == null ? null : com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion.parseStages(before),
+                com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion.parseStages(after));
+
+        assertEquals("INITIAL", label.apply(null, "SRS=3"));
+        assertEquals("IMPROVED", label.apply("SRS=3", "SRS=5"));
+        assertEquals("SAME", label.apply("SRS=5", "SRS=5"));
+        assertEquals("WORSENED", label.apply("SRS=5", "SRS=4"));
+        // Starting a new stage adds an empty column; it is not a step back.
+        assertEquals("SAME", label.apply("SRS=5", "SRS=5;SDD=1"));
+        assertEquals("IMPROVED", label.apply("SRS=5;SDD=1", "SRS=5;SDD=4"));
+        // A stage that disappears (all its links removed) counts as zero.
+        assertEquals("WORSENED", label.apply("SRS=5;SDD=1", "SRS=5"));
+    }
+
+    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion version(
+            int number, String status, int covered, int total, String stages, String hash) {
+        var v = version(number, status, covered, total, stages);
+        v.setMappingHash(hash);
+        return v;
+    }
+
+    @Test
+    void aTeamWithOnlyItsFirstVersionHasNoScore() {
+        var initialOnly = MeasurableTargetsCalculator.CoverageHistory.of(
+            List.of(version(1, "INITIAL", 5, 5, "SRS=5", "h1")), "h1");
+        TargetSummary t2 = calculator.goalCoverage(initialOnly);
+        assertNull(t2.getValuePct(), "no score until the mapping is updated and analyzed");
+        assertNull(t2.getTargetMet());
+        assertEquals(1, t2.getDetails().get("versions"));
+        assertEquals(0, t2.getDetails().get("correctedTeams"));
+        assertEquals(1, t2.getDetails().get("uncorrectedTeams"));
+        assertEquals(0, t2.getDetails().get("awaitingAnalysisTeams"));
+        assertEquals(1, ((List<?>) t2.getDetails().get("history")).size());
+    }
+
+    @Test
+    void aMappingChangedSinceTheLastAnalysisHasNoScoreUntilItIsAnalyzed() {
+        var versions = List.of(
+            version(1, "INITIAL", 3, 5, "SRS=3", "h1"),
+            version(2, "IMPROVED", 5, 5, "SRS=5", "h2"));
+        // Links edited after v2: v2 no longer shows the mapping.
+        TargetSummary stale = calculator.goalCoverage(MeasurableTargetsCalculator.CoverageHistory.of(versions, "h3"));
+        assertNull(stale.getValuePct());
+        assertEquals(1, stale.getDetails().get("awaitingAnalysisTeams"));
+        assertEquals(0, stale.getDetails().get("uncorrectedTeams"));
+
+        // v1's links edited but not analyzed yet: waiting for analysis, not "not updated".
+        TargetSummary firstEdit = calculator.goalCoverage(MeasurableTargetsCalculator.CoverageHistory.of(
+            List.of(version(1, "INITIAL", 3, 5, "SRS=3", "h1")), "h2"));
+        assertEquals(1, firstEdit.getDetails().get("awaitingAnalysisTeams"));
+
+        // Analyzed: v2 is current, so it is scored.
+        TargetSummary current = calculator.goalCoverage(MeasurableTargetsCalculator.CoverageHistory.of(versions, "h2"));
+        assertEquals(100.0, current.getValuePct());
+        assertEquals(1, current.getDetails().get("correctedTeams"));
+    }
+
+    @Test
+    void aRerunWithTheSameLinksIsNotACorrection() {
+        var rerun = MeasurableTargetsCalculator.CoverageHistory.of(List.of(
+            version(1, "INITIAL", 3, 5, "SRS=3", "h1"),
+            version(2, "SAME", 3, 5, "SRS=3", "h1")));
+        assertEquals(0, calculator.goalCoverage(rerun).getDetails().get("correctedTeams"));
+
+        // Versions saved before the hash existed: a later version counts as a correction.
+        var legacy = MeasurableTargetsCalculator.CoverageHistory.of(List.of(
+            version(1, "INITIAL", 3, 5, "SRS=3"),
+            version(2, "SAME", 3, 5, "SRS=3")));
+        assertEquals(1, calculator.goalCoverage(legacy).getDetails().get("correctedTeams"));
+    }
+
+    @Test
+    void goalCoverageIsTheLatestVersionComparedToV1OnV1sStages() {
+        var corrected = MeasurableTargetsCalculator.CoverageHistory.of(List.of(
+            version(1, "INITIAL", 3, 5, "SRS=3", "h1"),
+            version(2, "IMPROVED", 5, 5, "SRS=5", "h2"),
+            version(3, "SAME", 6, 10, "SRS=5;SDD=1", "h3"),
+            version(4, "IMPROVED", 9, 10, "SRS=5;SDD=4", "h4")));
+        TargetSummary t2 = calculator.goalCoverage(corrected);
+        assertEquals(90.0, t2.getValuePct());
+        assertEquals(Boolean.TRUE, t2.getTargetMet());
+        assertEquals(60.0, t2.getDetails().get("initialPct"));
+        assertEquals(100.0, t2.getDetails().get("latestOnInitialStagesPct"), "SRS only, as v1 had");
+        assertEquals("IMPROVED", t2.getDetails().get("latestStatus"));
+        assertEquals(4, t2.getDetails().get("versions"));
+        assertEquals(1, t2.getDetails().get("correctedTeams"));
+
+        // Pooled with a team not updated since v1: it adds no cells, only to the team counts.
+        var uncorrected = MeasurableTargetsCalculator.CoverageHistory.of(
+            List.of(version(1, "INITIAL", 0, 5, "SRS=0", "x1")));
+        TargetSummary pooled = calculator.goalCoverage(corrected.plus(uncorrected));
+        assertEquals(90.0, pooled.getValuePct());
+        assertEquals(2, pooled.getDetails().get("teams"));
+        assertEquals(1, pooled.getDetails().get("correctedTeams"));
+        assertEquals(1, pooled.getDetails().get("uncorrectedTeams"));
+        assertFalse(pooled.getDetails().containsKey("history"), "the pooled row has no single history");
     }
 }

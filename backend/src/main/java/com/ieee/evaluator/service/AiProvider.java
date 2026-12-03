@@ -31,4 +31,15 @@ public interface AiProvider {
     default String complete(String prompt) throws Exception {
         return analyze(prompt);
     }
+
+    /**
+     * Like {@link #complete} but also sends images, each preceded by its label (e.g. which
+     * component a diagram belongs to). Providers without image input fall back to the text only.
+     *
+     * @param base64Images raw base64 image data (no "data:" prefix)
+     * @param labels       one label per image, same order
+     */
+    default String completeWithImages(String prompt, List<String> base64Images, List<String> labels) throws Exception {
+        return complete(prompt);
+    }
 }

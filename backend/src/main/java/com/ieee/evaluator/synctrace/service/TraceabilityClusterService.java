@@ -1,6 +1,7 @@
 package com.ieee.evaluator.synctrace.service;
 
 import com.ieee.evaluator.synctrace.model.ArtifactKind;
+import com.ieee.evaluator.synctrace.model.ContinuityFinding;
 import com.ieee.evaluator.synctrace.model.ContinuityFinding.Severity;
 import com.ieee.evaluator.synctrace.model.GoalComponentMapping;
 import com.ieee.evaluator.synctrace.model.SmartGoal;
@@ -39,33 +40,132 @@ public class TraceabilityClusterService {
 
     public static final List<DocType> MATRIX_DOC_TYPES = List.copyOf(UPSTREAM_OF.keySet());
 
-    private static final List<ArtifactKind> REQUIRED_SRS_KINDS =
-        List.of(ArtifactKind.USE_CASE, ArtifactKind.ACTIVITY, ArtifactKind.WIREFRAME);
-
-    /**
-     * Component-to-component counterparts: every component of the key kind must have a
-     * semantically matching component of each listed kind (e.g. a use case needs its own
-     * class diagram, sequence diagram and test case, not just "some SDD component").
-     */
-    private static final Map<ArtifactKind, List<ArtifactKind>> COUNTERPART_KINDS = new LinkedHashMap<>();
+    /** SRS artifacts every mapped goal needs, with the label used in findings. */
+    private static final Map<ArtifactKind, String> REQUIRED_SRS_KINDS = new LinkedHashMap<>();
     static {
-        COUNTERPART_KINDS.put(ArtifactKind.USE_CASE,
-            List.of(ArtifactKind.CLASS, ArtifactKind.SEQUENCE, ArtifactKind.TEST_CASE));
-        COUNTERPART_KINDS.put(ArtifactKind.WIREFRAME, List.of(ArtifactKind.UI));
-        COUNTERPART_KINDS.put(ArtifactKind.CLASS, List.of(ArtifactKind.IMPL_OO));
-        COUNTERPART_KINDS.put(ArtifactKind.NON_OO, List.of(ArtifactKind.IMPL_NON_OO));
+        REQUIRED_SRS_KINDS.put(ArtifactKind.USE_CASE, "use case diagram");
+        REQUIRED_SRS_KINDS.put(ArtifactKind.ACTIVITY, "activity diagram");
+        REQUIRED_SRS_KINDS.put(ArtifactKind.WIREFRAME, "wireframe");
     }
 
-    private static final Map<ArtifactKind, String> KIND_LABELS = Map.ofEntries(
-        Map.entry(ArtifactKind.USE_CASE, "use case"),
-        Map.entry(ArtifactKind.WIREFRAME, "wireframe"),
-        Map.entry(ArtifactKind.CLASS, "class diagram"),
-        Map.entry(ArtifactKind.SEQUENCE, "sequence diagram"),
-        Map.entry(ArtifactKind.UI, "UI design"),
-        Map.entry(ArtifactKind.NON_OO, "non-OO design"),
-        Map.entry(ArtifactKind.TEST_CASE, "test case"),
-        Map.entry(ArtifactKind.IMPL_OO, "OO implementation"),
-        Map.entry(ArtifactKind.IMPL_NON_OO, "non-OO implementation"));
+    /** SDD artifacts every goal needs once the team has started its SDD. */
+    private static final List<ArtifactKind> REQUIRED_SDD_KINDS = List.of(
+        ArtifactKind.UI, ArtifactKind.CLASS, ArtifactKind.SEQUENCE, ArtifactKind.DATA_MODEL);
+
+    /**
+     * The component kinds a goal needs in a stage before that stage counts as covered for it:
+     * use case, activity diagram and wireframe in the SRS; UI design, class diagram, sequence
+     * diagram and ERD/data design in the SDD. Other stages need any mapped component (empty set).
+     */
+    public static Set<ArtifactKind> requiredKinds(DocType docType) {
+        if (docType == DocType.SRS) return EnumSet.copyOf(REQUIRED_SRS_KINDS.keySet());
+        if (docType == DocType.SDD) return EnumSet.copyOf(REQUIRED_SDD_KINDS);
+        return EnumSet.noneOf(ArtifactKind.class);
+    }
+
+    /**
+     * True when the goal has every component it needs in this stage ({@link #requiredKinds}):
+     * a stage with a component of each required kind, or, where no kind is required, any
+     * mapped component. A goal is fully covered only when this holds for every stage reached.
+     */
+    public static boolean stageComplete(GoalCluster cluster, DocType docType) {
+        List<TraceComponent> components = cluster.components(docType);
+        if (components.isEmpty()) return false;
+        Set<ArtifactKind> present = EnumSet.noneOf(ArtifactKind.class);
+        components.forEach(component -> {
+            if (component.getArtifactKind() != null) present.add(component.getArtifactKind());
+        });
+        return present.containsAll(requiredKinds(docType));
+    }
+
+    /**
+     * Stages where the analysis found that the goal's components don't realize it: every open
+     * (not dismissed) AI gap of the goal — a missing requirement, contradiction, downstream
+     * omission, implementation gap, unrelated component or broken continuity — marks its target
+     * stage. A goal whose AI review didn't finish (REVIEW_INCOMPLETE) has every stage unconfirmed.
+     *
+     * @param openFindings the team's current findings, dismissed ones already left out
+     */
+    public static Set<DocType> unrealizedStages(GoalCluster cluster, Collection<ContinuityFinding> openFindings) {
+        Set<DocType> stages = EnumSet.noneOf(DocType.class);
+        if (openFindings == null || openFindings.isEmpty()) return stages;
+        Set<Long> members = new HashSet<>(cluster.memberGoalIds());
+        for (ContinuityFinding finding : openFindings) {
+            if (finding.getGoalId() == null || !members.contains(finding.getGoalId())) continue;
+            if (GapCategory.REVIEW_INCOMPLETE.equals(finding.getCategory())) {
+                stages.addAll(MATRIX_DOC_TYPES);
+            } else if (GapCategory.AI.contains(finding.getCategory()) && finding.getDocTypeTo() != null) {
+                stages.add(finding.getDocTypeTo());
+            }
+        }
+        return stages;
+    }
+
+    /**
+     * A goal's cell in a stage is covered when it has every component the stage needs
+     * ({@link #stageComplete}) and those components realize the goal: no open analysis gap in
+     * that stage ({@link #unrealizedStages}).
+     */
+    public static boolean stageCovered(GoalCluster cluster, DocType docType, Set<DocType> unrealized) {
+        return stageComplete(cluster, docType) && !unrealized.contains(docType);
+    }
+
+    /** The name students know a kind of component by ("use case diagram", "test case", ...); null when unknown. */
+    public static String kindName(ArtifactKind kind) {
+        if (kind == null) return null;
+        return switch (kind) {
+            case USE_CASE -> "use case diagram";
+            case ACTIVITY -> "activity diagram";
+            case WIREFRAME -> "wireframe";
+            case CLASS -> "class diagram";
+            case SEQUENCE -> "sequence diagram";
+            case UI -> "UI design";
+            case DATA_MODEL -> "ERD/data design";
+            case TASK -> "task";
+            case DELIVERABLE -> "deliverable";
+            case MILESTONE -> "milestone";
+            case TEST_DESIGN -> "test design";
+            case TEST_CASE -> "test case";
+            case TEST_LOG -> "test log";
+            case IMPL_OO, IMPL_NON_OO, OTHER_IMPLEMENTATION -> "source code file";
+            default -> null;
+        };
+    }
+
+    /** The kinds of component a stage is made of, as students name them, for finding text. */
+    public static String stageComponents(DocType docType) {
+        return switch (docType) {
+            case SRS -> "use case diagram, activity diagram or wireframe";
+            case SDD -> "UI design, class diagram, sequence diagram or ERD/data design";
+            case STD -> "test case";
+            case SPMP -> "task, deliverable or milestone";
+            case IMPLEMENTATION -> "source code file";
+            case PROPOSAL -> "SMART goal";
+        };
+    }
+
+    /**
+     * Rule findings are identified by their text, so a reworded rule maps back to its earlier
+     * wording: findings already reviewed keep their review.
+     */
+    private static final Map<String, String> EARLIER_RULE_TEXT = Map.of(
+        "SMART Goal has no mapped use case diagram, activity diagram or wireframe.", "SMART Goal has no mapped SRS component.",
+        "SMART Goal has no mapped use case diagram.", "SMART Goal has no mapped use case in the SRS.",
+        "SMART Goal has no mapped activity diagram.", "SMART Goal has no mapped activity diagram in the SRS.",
+        "SMART Goal has no mapped wireframe.", "SMART Goal has no mapped wireframe in the SRS.",
+        "SMART Goal has no mapped UI design, class diagram, sequence diagram or ERD/data design.", "SMART Goal has no mapped SDD component.",
+        "SMART Goal has no mapped test case.", "SMART Goal has no mapped STD component.",
+        "SMART Goal has no mapped task, deliverable or milestone.", "SMART Goal has no mapped SPMP component.",
+        "SMART Goal has no mapped source code file.", "SMART Goal has no mapped IMPLEMENTATION component.");
+
+    public static String earlierRuleText(String description) {
+        return description == null ? null : EARLIER_RULE_TEXT.getOrDefault(description, description);
+    }
+
+    /** The stage a document is traced from (SDD → SRS, IMPLEMENTATION → SDD, …). */
+    public static DocType upstreamOf(DocType docType) {
+        return UPSTREAM_OF.get(docType);
+    }
 
     private final SmartGoalRepository goalRepository;
     private final GoalComponentMappingRepository mappingRepository;
@@ -112,7 +212,38 @@ public class TraceabilityClusterService {
         }
     }
 
-    public record TraceIssue(DocType from, DocType to, Severity severity, String description) {}
+    public record TraceIssue(DocType from, DocType to, Severity severity, String description, String category) {}
+
+    /** Kinds of continuity gap, stored on ContinuityFinding.category. */
+    public static final class GapCategory {
+        public static final String UNMAPPED_GOAL = "UNMAPPED_GOAL";
+        public static final String MISSING_STAGE = "MISSING_STAGE";
+        /**
+         * A required artifact is missing for the goal: a use case diagram, activity diagram or wireframe
+         * in the SRS, or a UI design, class diagram, sequence diagram or ERD/data design in the SDD.
+         */
+        public static final String MISSING_COMPONENT = "MISSING_COMPONENT";
+        public static final String MISSING_REQUIREMENT = "MISSING_REQUIREMENT";
+        public static final String CONTRADICTION = "CONTRADICTION";
+        public static final String DOWNSTREAM_OMISSION = "DOWNSTREAM_OMISSION";
+        public static final String IMPLEMENTATION_GAP = "IMPLEMENTATION_GAP";
+        /** A mapped component that serves none of the goal's Specific objectives. */
+        public static final String UNRELATED_COMPONENT = "UNRELATED_COMPONENT";
+        /**
+         * One component isn't carried forward: no component of a reached downstream stage designs,
+         * tests, plans or implements it (e.g. a use case with no design), however the links were made.
+         */
+        public static final String BROKEN_CONTINUITY = "BROKEN_CONTINUITY";
+        /** The AI review could not finish for the goal; it can't pass until re-run. */
+        public static final String REVIEW_INCOMPLETE = "REVIEW_INCOMPLETE";
+        /** Categories the AI goal review may report. */
+        public static final java.util.Set<String> AI = java.util.Set.of(
+            MISSING_REQUIREMENT, CONTRADICTION, DOWNSTREAM_OMISSION, IMPLEMENTATION_GAP, UNRELATED_COMPONENT,
+            BROKEN_CONTINUITY);
+
+        private GapCategory() {
+        }
+    }
 
     /** Clusters for a team's goals, in the same order the Results matrix renders them. */
     public List<GoalCluster> clustersForTeam(String teamCode) {
@@ -191,140 +322,66 @@ public class TraceabilityClusterService {
         return established;
     }
 
-    /** Deterministic list of traceability issues for one cluster. */
+    /**
+     * The rule-based coverage checks for one cluster, in the stages the team has reached:
+     * a goal with nothing mapped (UNMAPPED_GOAL), a goal missing a required SRS artifact — use
+     * case, activity diagram or wireframe — (MISSING_COMPONENT), and a goal missing a stage the
+     * team has reached (MISSING_STAGE). Everything finer — missing requirements, contradictions,
+     * downstream omissions, implementation gaps — is judged by the AI goal review
+     * ({@link GoalGapReviewService}). Deterministic for the same data.
+     */
     public List<TraceIssue> evaluate(GoalCluster cluster, Set<DocType> establishedDocTypes) {
         List<TraceIssue> issues = new ArrayList<>();
 
         // A goal with nothing mapped has no traceability at all; it must fail, not pass.
         if (cluster.coveredDocTypes().isEmpty()) {
             issues.add(new TraceIssue(DocType.PROPOSAL, DocType.SRS, Severity.HIGH,
-                "SMART Goal has no mapped components."));
+                "SMART Goal has no mapped components.", GapCategory.UNMAPPED_GOAL));
             return issues;
         }
 
+        // Proposal → SRS is the first stage, so every mapped goal has reached it.
         List<TraceComponent> srs = cluster.components(DocType.SRS);
         if (srs.isEmpty()) {
             issues.add(new TraceIssue(DocType.PROPOSAL, DocType.SRS, Severity.HIGH,
-                "SMART Goal has no mapped SRS component."));
+                "SMART Goal has no mapped " + stageComponents(DocType.SRS) + ".", GapCategory.MISSING_STAGE));
         } else {
-            Set<ArtifactKind> presentKinds = EnumSet.noneOf(ArtifactKind.class);
+            // Every goal needs its own use case, activity diagram and wireframe in the SRS.
+            Set<ArtifactKind> present = EnumSet.noneOf(ArtifactKind.class);
             srs.forEach(component -> {
-                if (component.getArtifactKind() != null) presentKinds.add(component.getArtifactKind());
+                if (component.getArtifactKind() != null) present.add(component.getArtifactKind());
             });
-            for (ArtifactKind kind : REQUIRED_SRS_KINDS) {
-                if (!presentKinds.contains(kind)) {
+            REQUIRED_SRS_KINDS.forEach((kind, label) -> {
+                if (!present.contains(kind)) {
                     issues.add(new TraceIssue(DocType.PROPOSAL, DocType.SRS, Severity.HIGH,
-                        "SMART Goal is missing required SRS " + kind + " component."));
+                        "SMART Goal has no mapped " + label + ".", GapCategory.MISSING_COMPONENT));
                 }
-            }
+            });
         }
 
         for (DocType docType : MATRIX_DOC_TYPES) {
             if (docType == DocType.SRS) continue;
             if (establishedDocTypes.contains(docType) && cluster.components(docType).isEmpty()) {
                 issues.add(new TraceIssue(UPSTREAM_OF.get(docType), docType, Severity.MEDIUM,
-                    "SMART Goal has no mapped " + docType + " component."));
+                    "SMART Goal has no mapped " + stageComponents(docType) + ".", GapCategory.MISSING_STAGE));
             }
         }
 
-        checkCorrespondence(issues, cluster, DocType.SRS, DocType.SDD);
-        checkCorrespondence(issues, cluster, DocType.SRS, DocType.SPMP);
-        checkCorrespondence(issues, cluster, DocType.SRS, DocType.STD);
-        checkCorrespondence(issues, cluster, DocType.SDD, DocType.IMPLEMENTATION);
-        checkCounterparts(issues, cluster, establishedDocTypes);
-        return issues;
-    }
-
-    /**
-     * For each component with required counterparts, reports every counterpart kind that has
-     * no semantically matching component in the cluster. Only checked for doc types the cluster
-     * already covers; a wholly missing stage is reported once by the coverage check instead.
-     */
-    private void checkCounterparts(List<TraceIssue> issues, GoalCluster cluster, Set<DocType> establishedDocTypes) {
-        Set<DocType> covered = cluster.coveredDocTypes();
-        for (Map.Entry<ArtifactKind, List<ArtifactKind>> rule : COUNTERPART_KINDS.entrySet()) {
-            ArtifactKind sourceKind = rule.getKey();
-            DocType from = sourceKind.toDocType();
-            List<TraceComponent> sources = cluster.components(from).stream()
-                .filter(component -> component.getArtifactKind() == sourceKind)
-                .toList();
-            if (sources.isEmpty()) continue;
-
-            for (ArtifactKind targetKind : rule.getValue()) {
-                DocType to = targetKind.toDocType();
-                if (!establishedDocTypes.contains(to) || !covered.contains(to)) continue;
-                List<Set<String>> targetTokens = cluster.components(to).stream()
-                    .filter(component -> component.getArtifactKind() == targetKind)
-                    .map(TraceabilityClusterService::conceptTokens)
-                    .toList();
-                for (TraceComponent source : sources) {
-                    Set<String> sourceTokens = conceptTokens(source);
-                    boolean matched = targetTokens.stream().anyMatch(tokens -> !Collections.disjoint(sourceTokens, tokens));
-                    if (!matched) {
-                        issues.add(new TraceIssue(from, to, Severity.HIGH,
-                            capitalize(kindLabel(sourceKind)) + " " + describe(source)
-                                + " has no corresponding " + kindLabel(targetKind) + " (" + to + ")."));
-                    }
+        // Once the goal has an SDD, it needs a UI design, class diagram, sequence diagram and ERD/data design.
+        List<TraceComponent> sdd = cluster.components(DocType.SDD);
+        if (establishedDocTypes.contains(DocType.SDD) && !sdd.isEmpty()) {
+            Set<ArtifactKind> present = EnumSet.noneOf(ArtifactKind.class);
+            sdd.forEach(component -> {
+                if (component.getArtifactKind() != null) present.add(component.getArtifactKind());
+            });
+            for (ArtifactKind kind : REQUIRED_SDD_KINDS) {
+                if (!present.contains(kind)) {
+                    issues.add(new TraceIssue(DocType.SRS, DocType.SDD, Severity.MEDIUM,
+                        "SMART Goal has no mapped " + kindName(kind) + ".", GapCategory.MISSING_COMPONENT));
                 }
             }
         }
-    }
-
-    private static boolean hasCounterpartRuleFor(ArtifactKind kind, DocType to) {
-        return COUNTERPART_KINDS.getOrDefault(kind, List.of()).stream()
-            .anyMatch(target -> target.toDocType() == to);
-    }
-
-    private static String kindLabel(ArtifactKind kind) {
-        return KIND_LABELS.getOrDefault(kind, kind.name().toLowerCase(Locale.ROOT).replace('_', ' '));
-    }
-
-    private static String capitalize(String text) {
-        return text.isEmpty() ? text : Character.toUpperCase(text.charAt(0)) + text.substring(1);
-    }
-
-    private static String describe(TraceComponent component) {
-        String code = component.getCodeName();
-        return "'" + currentName(component) + "'" + (code != null && !code.isBlank() ? " (" + code + ")" : "");
-    }
-
-    /** The component's name with its leading code matching the code it has now. */
-    private static String currentName(TraceComponent component) {
-        return component.getDocType() == DocType.IMPLEMENTATION
-            ? component.getName()
-            : ComponentCodeHelper.displayName(component.getName(), component.getCodeName());
-    }
-
-    private void checkCorrespondence(List<TraceIssue> issues, GoalCluster cluster, DocType from, DocType to) {
-        List<TraceComponent> sources = cluster.components(from);
-        List<TraceComponent> targets = cluster.components(to);
-        // A missing target stage is reported by the coverage check above, not per component.
-        if (sources.isEmpty() || targets.isEmpty()) return;
-        List<Set<String>> targetTokens = targets.stream().map(TraceabilityClusterService::conceptTokens).toList();
-        for (TraceComponent source : sources) {
-            // Components with kind-level counterparts are checked more precisely by checkCounterparts.
-            if (hasCounterpartRuleFor(source.getArtifactKind(), to)) continue;
-            Set<String> sourceTokens = conceptTokens(source);
-            boolean matched = targetTokens.stream().anyMatch(tokens -> !Collections.disjoint(sourceTokens, tokens));
-            if (!matched) {
-                issues.add(new TraceIssue(from, to, Severity.HIGH,
-                    "Component '" + currentName(source) + "' has no semantically corresponding " + to + " component."));
-            }
-        }
-    }
-
-    static Set<String> conceptTokens(TraceComponent component) {
-        String text = String.join(" ",
-                Objects.toString(component.getName(), ""),
-                Objects.toString(component.getCodeName(), ""),
-                Objects.toString(component.getContent(), ""))
-            .toLowerCase(Locale.ROOT)
-            .replaceAll("[^a-z0-9]+", " ");
-        Set<String> tokens = new HashSet<>();
-        for (String token : text.split(" ")) {
-            if (token.length() >= 4) tokens.add(token);
-        }
-        return tokens;
+        return issues;
     }
 
     private Map<Long, List<TraceComponent>> loadComponentsByGoal(List<Long> goalIds, String teamCode) {
@@ -337,11 +394,12 @@ public class TraceabilityClusterService {
         mappings.forEach(mapping -> {
             if (mapping.getComponentId() != null) componentIds.add(mapping.getComponentId());
         });
+        List<TraceComponent> components = componentRepository.findAllById(componentIds);
+        TeamComponentResolverService.TeamOwnership ownership = teamComponentResolver.ownership(
+            teamCode, components.stream().map(TraceComponent::getSourceHistoryId).toList());
         Map<Long, TraceComponent> componentsById = new HashMap<>();
-        for (TraceComponent component : componentRepository.findAllById(componentIds)) {
-            if (teamComponentResolver.countsForTeam(component, teamCode)) {
-                componentsById.put(component.getId(), component);
-            }
+        for (TraceComponent component : components) {
+            if (ownership.counts(component)) componentsById.put(component.getId(), component);
         }
 
         Map<Long, List<TraceComponent>> result = new HashMap<>();

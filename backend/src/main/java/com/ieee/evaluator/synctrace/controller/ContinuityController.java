@@ -14,6 +14,7 @@ import com.ieee.evaluator.synctrace.service.TeamAnalysisLock;
 import com.ieee.evaluator.synctrace.validation.model.ValidationEvent;
 import com.ieee.evaluator.synctrace.validation.model.ValidationOperation;
 import com.ieee.evaluator.synctrace.validation.service.FindingReviewService;
+import com.ieee.evaluator.synctrace.validation.service.GoalCoverageHistoryService;
 import com.ieee.evaluator.synctrace.validation.service.ValidationContext;
 import com.ieee.evaluator.synctrace.validation.service.ValidationRecorder;
 import com.ieee.evaluator.synctrace.validation.service.ValidationTiming;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.time.Duration;
 
 @RestController
 @RequestMapping("/api/synctrace/continuity")
@@ -67,6 +69,13 @@ public class ContinuityController {
     void setValidationMetrics(ValidationTiming validationTiming, ValidationRecorder validationRecorder) {
         this.validationTiming = validationTiming;
         this.validationRecorder = validationRecorder;
+    }
+
+    private GoalCoverageHistoryService coverageHistoryService;
+
+    @Autowired(required = false)
+    void setGoalCoverageHistoryService(GoalCoverageHistoryService coverageHistoryService) {
+        this.coverageHistoryService = coverageHistoryService;
     }
 
     private FindingReviewService reviewService;
@@ -151,13 +160,32 @@ public class ContinuityController {
             final String scopedTeam = teamCode;
             // M6 step 1: includes waiting for the team's analysis lock.
             String analysisRunId = runId(payload.get("analysisRunId"));
-            List<ContinuityFinding> findings = validationTiming.time(ValidationOperation.GAP_DETECTION,
+            // The Results page uses its progress session id as the run id; the AI goal review
+            // streams "Reviewed goal 2 of 5" on it.
+            String sessionId = payload.get("analysisRunId") == null ? null : String.valueOf(payload.get("analysisRunId"));
+            ContinuityGapDetectionService.Result result = validationTiming.time(ValidationOperation.GAP_DETECTION,
                     ValidationContext.forTeam(scopedTeam).analysisRunId(analysisRunId),
-                    () -> analysisLock.run(scopedTeam, () -> gapDetectionService.detectGaps(scopedTeam, goalId)),
-                    List::size);
-            findings = withReviews(tagRun(findings, analysisRunId), scopedTeam);
+                    () -> analysisLock.run(scopedTeam, () -> gapDetectionService.detect(scopedTeam, goalId, sessionId)),
+                    r -> r.findings().size());
+            List<ContinuityFinding> findings = withReviews(tagRun(result.findings(), analysisRunId), scopedTeam);
+            // T2: each team-wide Analyze run is the next version of the team's goal coverage.
+            if (goalId == null && validationRecorder != null) {
+                validationRecorder.recordGoalCoverageVersion(scopedTeam, analysisRunId);
+            }
 
-            return ResponseEntity.ok(Map.of("findings", findings, "count", findings.size()));
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("findings", findings);
+            body.put("count", findings.size());
+            body.put("aiReview", Map.of(
+                "reviewedGoals", result.reviewedGoals(),
+                "failedGoals", result.reviewFailedGoals()));
+            if (result.reviewFailedGoals() > 0) {
+                body.put("warning", "The AI review did not complete for " + result.reviewFailedGoals()
+                    + (result.reviewFailedGoals() == 1 ? " goal" : " goals")
+                    + ". Coverage checks were saved; those goals can't pass until the analysis is run again."
+                    + (result.reviewFailureReason() == null ? "" : " (" + result.reviewFailureReason() + ")"));
+            }
+            return ResponseEntity.ok(body);
         } catch (SyncTraceAccessGuard.AccessDeniedException e) {
             return handleAccessDenied(e);
         } catch (Exception e) {
@@ -278,6 +306,35 @@ public class ContinuityController {
 
     private void teamChanged(String teamCode) {
         if (validationRecorder != null) validationRecorder.teamChanged(teamCode);
+    }
+
+    /**
+     * The team's SMART Goal coverage versions (one per Analyze run), oldest first, each labelled
+     * INITIAL / IMPROVED / SAME / WORSENED against the one before it.
+     */
+    @GetMapping("/coverage-versions/{teamCode}")
+    public ResponseEntity<?> getCoverageVersions(@PathVariable String teamCode) {
+        teamCode = scopedTeamCode(teamCode);
+        if (teamCode == null || teamCode.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "teamCode is required"));
+        }
+        if (coverageHistoryService == null) return ResponseEntity.ok(Map.of("versions", List.of()));
+        // The version is saved in the background right after Analyze; let a just-finished run land.
+        if (validationRecorder != null) validationRecorder.awaitIdle(Duration.ofSeconds(2));
+        List<Map<String, Object>> versions = coverageHistoryService.history(teamCode).stream().map(v -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("version", v.getVersion());
+            row.put("status", v.getStatus());
+            row.put("pct", v.coveragePct());
+            row.put("goals", v.getGoals());
+            row.put("fullyCoveredGoals", v.getFullyCoveredGoals());
+            row.put("coveredCells", v.getCoveredCells());
+            row.put("totalCells", v.getTotalCells());
+            row.put("activeStages", v.getActiveStages());
+            row.put("createdAt", v.getCreatedAt());
+            return row;
+        }).toList();
+        return ResponseEntity.ok(Map.of("versions", versions));
     }
 
     @GetMapping("/analysis-status/{teamCode}")

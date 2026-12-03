@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchClassRoster } from '../../services/dashboardService';
 import { useTraceabilityResultsData } from './useTraceabilityResultsData';
 import { groupStatus } from './useGroupOverview';
+import { isStageCovered } from '../constants';
 
 function mapBackendStatus(status) {
   switch (status) {
@@ -56,7 +57,7 @@ export function useGroupTraceability(teamCode, showToast) {
     let coveredCount = 0;
     let lastTraceability = null;
     rows.forEach((row) => {
-      coveredCount += activeDocTypes.filter((dt) => (row.cells[dt] || []).length > 0).length;
+      coveredCount += activeDocTypes.filter((dt) => isStageCovered(row, dt)).length;
       activeDocTypes.forEach((dt) => (row.cells[dt] || []).forEach((component) => {
         const updatedAt = component.mappingCreatedAt || component.createdAt;
         if (updatedAt && (!lastTraceability || new Date(updatedAt) > new Date(lastTraceability))) {

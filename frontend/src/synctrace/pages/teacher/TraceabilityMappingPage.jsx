@@ -49,9 +49,12 @@ function TraceabilityMappingPage({ focusStep }) {
 
   const missingArtifact = tm.sourceItems.length === 0 || tm.targetItems.length === 0;
   const missingWarning = (() => {
-    if (!missingArtifact) return null;
+    // A locked stage already explains what's missing; don't also prompt to extract.
+    if (!missingArtifact || tm.stageLock.locked) return null;
     if (isProposalStage && tm.sourceItems.length === 0) {
-      return 'No SMART Goals are available yet. Extract them from the evaluated proposal before establishing Proposal → SRS mappings.';
+      return tm.isEvaluated('PROPOSAL')
+        ? 'No SMART Goals are available yet. Extract them from the evaluated proposal before establishing Proposal → SRS mappings.'
+        : null;
     }
     if (tm.sourceItems.length === 0 && tm.precedingStage) {
       const libraryHasComponents = (tm.components[tm.stage.sourceType] || []).length > 0;
@@ -60,6 +63,9 @@ function TraceabilityMappingPage({ focusStep }) {
       }
     }
     const missingSide = tm.sourceItems.length === 0 ? tm.stage.sourceType : tm.stage.targetType;
+    // Only prompt to extract when there's an evaluated document to extract from but nothing extracted yet.
+    if (missingSide === 'IMPLEMENTATION' || !tm.isEvaluated(missingSide)) return null;
+    if ((tm.components[missingSide] || []).length > 0) return null;
     return `No ${missingSide} components are currently available. Extract or add components before establishing ${tm.stage.label} mappings.`;
   })();
 
