@@ -3,8 +3,6 @@ package com.ieee.evaluator.synctrace.controller;
 import com.ieee.evaluator.synctrace.model.MappingSuggestion;
 import com.ieee.evaluator.synctrace.model.StagedTraceMapping;
 import com.ieee.evaluator.synctrace.service.*;
-import com.ieee.evaluator.synctrace.validation.service.ValidationRecorder;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
@@ -17,18 +15,6 @@ public class MappingSuggestionController {
 
     public MappingSuggestionController(MappingSuggestionService service, SyncTraceAccessGuard accessGuard) {
         this.service = service; this.accessGuard = accessGuard;
-    }
-
-    private ValidationRecorder validationRecorder;
-
-    @Autowired(required = false)
-    void setValidationRecorder(ValidationRecorder validationRecorder) {
-        this.validationRecorder = validationRecorder;
-    }
-
-    /** M5 rows changed; refresh the team's stored validation summary (off the request path). */
-    private void teamChanged(String team) {
-        if (validationRecorder != null) validationRecorder.teamChanged(team);
     }
 
     @ExceptionHandler(SyncTraceAccessGuard.AccessDeniedException.class)
@@ -50,7 +36,6 @@ public class MappingSuggestionController {
         String team = team(body.get("teamCode"));
         MappingSuggestionService.GenerationResult result =
             service.generate(team, String.valueOf(body.get("stage")), (String) body.get("sessionId"));
-        teamChanged(team);
         return ResponseEntity.ok(result);
     }
     @GetMapping
@@ -64,11 +49,6 @@ public class MappingSuggestionController {
         List<StagedTraceMapping> rows = service.decide(team, id, decision,
             accessGuard.currentUserEmail(), accessGuard.currentUserId(), accessGuard.isStudent(),
             MappingSuggestion.METHOD_SINGLE);
-        if (validationRecorder != null) {
-            rows.stream().map(StagedTraceMapping::getStage).distinct()
-                .forEach(stage -> validationRecorder.linkChanged(team, stage));
-        }
-        teamChanged(team);
         return ResponseEntity.ok(Map.of("suggestionId", id, "mappings", rows));
     }
     @PostMapping("/accept-all")
@@ -77,15 +57,12 @@ public class MappingSuggestionController {
         String stage = String.valueOf(body.get("stage"));
         int count = service.acceptAll(team, stage,
             accessGuard.currentUserEmail(), accessGuard.currentUserId(), accessGuard.isStudent());
-        if (validationRecorder != null && count > 0) validationRecorder.linkChanged(team, stage);
-        teamChanged(team);
         return ResponseEntity.ok(Map.of("count", count));
     }
     @PostMapping("/discard")
     public ResponseEntity<?> discard(@RequestBody Map<String, Object> body) {
         String team = team(body.get("teamCode"));
         service.discard(team, String.valueOf(body.get("stage")));
-        teamChanged(team);
         return ResponseEntity.noContent().build();
     }
     private String team(Object requested) {

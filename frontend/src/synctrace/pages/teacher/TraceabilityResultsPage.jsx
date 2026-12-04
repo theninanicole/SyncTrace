@@ -5,12 +5,10 @@ import { useToast } from '../../../hooks/useToast';
 import { useSelectedTeam } from '../../hooks/useSelectedTeam';
 import { useTraceabilityResultsData } from '../../hooks/useTraceabilityResultsData';
 import { useAiContinuityAnalysis } from '../../hooks/useAiContinuityAnalysis';
-import { useReviewSession } from '../../hooks/useReviewSession';
 import TraceabilityResults from '../../components/common/TraceabilityResults';
 import ComponentDetailModal from '../../components/teacher/ComponentDetailModal';
 import ExportReportButton from '../../components/common/ExportReportButton';
 import TeamSelect from '../../components/common/TeamSelect';
-import CoverageVersionStatus from '../../components/common/CoverageVersionStatus';
 import './SourceCodePage.css';
 import './TraceabilityResultsPage.css';
 import LoadingModal from '../../../components/common/LoadingModal';
@@ -24,7 +22,6 @@ function TraceabilityResultsPage({ onNavigate }) {
     loading,
     rows,
     metrics,
-    coverageVersions,
     aiIssues,
     analysisStatus,
     coverageScored,
@@ -34,8 +31,6 @@ function TraceabilityResultsPage({ onNavigate }) {
     reviewIssue,
     undoIssueReview,
   } = useTraceabilityResultsData(selectedTeam, { showToast });
-  // REQ-407: time the teacher spends monitoring and reviewing this team (invisible).
-  const { endForExport } = useReviewSession(selectedTeam);
 
   const {
     running: runningAiAnalysis,
@@ -58,7 +53,7 @@ function TraceabilityResultsPage({ onNavigate }) {
             >
               {runningAiAnalysis ? 'Analyzing...' : 'Run AI Analysis'}
             </button>
-            <ExportReportButton showToast={showToast} teamCode={selectedTeam} onExported={endForExport} />
+            <ExportReportButton showToast={showToast} teamCode={selectedTeam} />
           </div>
         }
       />
@@ -82,7 +77,7 @@ function TraceabilityResultsPage({ onNavigate }) {
           <div className="tp-kpi__value">{coverageScored ? `${metrics.alignmentPercent}%` : '—'}</div>
           <div className="tp-kpi__label">Alignment</div>
           <div className="tp-kpi__subtitle">
-            {coverageScored ? 'Coverage across goals' : 'Run AI Analysis to score the current mapping'}
+            {coverageScored ? 'Goals covered in every stage' : 'Run AI Analysis to score the current mapping'}
           </div>
         </div>
         <div className="tp-kpi">
@@ -112,9 +107,6 @@ function TraceabilityResultsPage({ onNavigate }) {
           {coverageScored
             ? `${metrics.missingCells} traceability gap${metrics.missingCells !== 1 ? 's' : ''} remain across ${rows.length} goal${rows.length !== 1 ? 's' : ''}.`
             : 'No analysis of the current mapping yet. Run AI Analysis to score its coverage.'}
-        </div>
-        <div className="tp-summary__actions">
-          {selectedTeam && <CoverageVersionStatus versions={coverageVersions} />}
         </div>
       </div>
 

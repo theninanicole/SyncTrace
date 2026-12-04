@@ -77,8 +77,8 @@ export function useAiContinuityAnalysis(teamCode, { showToast, setAiFindings, se
       // belong to teamCode (goals with none are skipped), and recommendations are generated
       // only from findings already tagged with that teamCode. Students are always scoped
       // to their own team server-side regardless of the teamCode sent.
-      // The session id doubles as the analysis run id, so the server can time both steps
-      // of this one run together (validation metric M6).
+      // The session id doubles as the analysis run id, so the server can tie both steps of
+      // this one run together (T2 coverage version, T5 diagnosis coverage).
       // Step 1: coverage checks plus an AI review of each goal (it streams "Reviewed goal 2 of 5").
       enterPhase(2, 55, 'DETECTING', 'Checking coverage and reviewing each goal with AI...');
       const gapsData = await detectContinuityGaps(teamCode, null, sessionId);

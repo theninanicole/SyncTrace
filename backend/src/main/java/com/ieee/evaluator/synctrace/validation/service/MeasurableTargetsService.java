@@ -4,7 +4,7 @@ import com.ieee.evaluator.synctrace.model.ContinuityFinding;
 import com.ieee.evaluator.synctrace.model.MappingSuggestion;
 import com.ieee.evaluator.synctrace.repository.ContinuityFindingRepository;
 import com.ieee.evaluator.synctrace.repository.MappingSuggestionRepository;
-import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsCalculator.CoverageHistory;
+import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsCalculator.TeamCorrection;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
 import com.ieee.evaluator.synctrace.validation.model.*;
@@ -27,6 +27,9 @@ import java.util.stream.Collectors;
  */
 @Service
 public class MeasurableTargetsService {
+
+    /** The team id of the all-teams pooled row. */
+    public static final String OVERALL_ID = "All teams";
 
     public record Result(List<TeamTargets> teams, TeamTargets overall) {}
 
@@ -59,22 +62,24 @@ public class MeasurableTargetsService {
     }
 
     private GoalCoverageHistoryService coverageHistoryService;
+    private OverviewSessionRepository overviewSessionRepository;
 
-    /** T2 reads the coverage versions; without them (unit tests) T2 reports No data. */
+    /** T6 shows Overview time; without the repository (unit tests) it shows none. */
+    @Autowired(required = false)
+    void setOverviewSessionRepository(OverviewSessionRepository overviewSessionRepository) {
+        this.overviewSessionRepository = overviewSessionRepository;
+    }
+
+    /** T2 reads v1 and v2; without them (unit tests) every team is "not started". */
     @Autowired(required = false)
     void setGoalCoverageHistoryService(GoalCoverageHistoryService coverageHistoryService) {
         this.coverageHistoryService = coverageHistoryService;
     }
 
-    /**
-     * T2 for one team: its coverage versions (all time). Scored only after the team updated its
-     * mapping since v1 and ran Analyze on it; see {@link CoverageHistory}.
-     */
-    CoverageHistory goalCoverage(String teamId) {
-        if (coverageHistoryService == null || teamId == null || teamId.isBlank()) return CoverageHistory.NONE;
-        List<GoalCoverageVersion> versions = coverageHistoryService.history(teamId);
-        if (versions.isEmpty()) return CoverageHistory.NONE;
-        return CoverageHistory.of(versions, coverageHistoryService.currentMappingHash(teamId));
+    /** T2 for one team: its v1 and v2, all time. */
+    TeamCorrection correction(String teamId) {
+        if (coverageHistoryService == null || teamId == null || teamId.isBlank()) return new TeamCorrection(teamId, null, null);
+        return coverageHistoryService.correction(teamId);
     }
 
     /** Every raw record a summary or export of the measurable targets reads. */
@@ -84,7 +89,9 @@ public class MeasurableTargetsService {
             List<AnalysisCoverage> analysisCoverage,
             List<FindingReview> reviews,
             List<ReviewSession> reviewSessions,
-            List<ContinuityFinding> currentFindings) {}
+            List<ContinuityFinding> currentFindings,
+            /** Overview page visits in the window; they belong to no team, so no team filter applies. */
+            List<OverviewSession> overviewSessions) {}
 
     /** Every T2 coverage version of the teams in the filter, oldest first (all time, like T2). */
     @Transactional(readOnly = true)
@@ -119,7 +126,9 @@ public class MeasurableTargetsService {
             reviewSessionRepository.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(filter.from(), filter.to())
                 .stream().filter(s -> filter.includesTeam(s.getTeamId())).toList(),
             findingRepository.findAll()
-                .stream().filter(f -> f.getTeamCode() != null && filter.includesTeam(f.getTeamCode())).toList());
+                .stream().filter(f -> f.getTeamCode() != null && filter.includesTeam(f.getTeamCode())).toList(),
+            overviewSessionRepository == null ? List.of()
+                : overviewSessionRepository.findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(filter.from(), filter.to()));
     }
 
     public Result summarize(ValidationFilter filter, Dataset data) {
@@ -138,7 +147,9 @@ public class MeasurableTargetsService {
             suggestions.forEach(s -> addTeam(names, s.getTeamCode()));
             analysisCoverage.forEach(c -> addTeam(names, c.getTeamId()));
             reviews.stream().filter(r -> filter.includesInstant(r.getDecidedAt())).forEach(r -> addTeam(names, r.getTeamId()));
-            sessions.forEach(s -> addTeam(names, s.getTeamId()));
+            sessions.stream().filter(ReviewSession::isTagged).forEach(s -> addTeam(names, s.getTeamId()));
+            // T2 is all time: a team with a v1 or v2 has data even with nothing else in the window.
+            if (coverageHistoryService != null) coverageHistoryService.teamsWithVersions().forEach(t -> addTeam(names, t));
         }
 
         Instant now = clock.instant();
@@ -150,11 +161,11 @@ public class MeasurableTargetsService {
         var byTeamFindings = groupByTeam(findings, ContinuityFinding::getTeamCode);
 
         List<TeamTargets> teams = new ArrayList<>();
-        CoverageHistory pooledCoverage = CoverageHistory.NONE;
+        List<TeamCorrection> corrections = new ArrayList<>();
         for (Map.Entry<String, String> team : names.entrySet()) {
             String key = team.getKey();
-            CoverageHistory coverage = goalCoverage(team.getValue());
-            pooledCoverage = pooledCoverage.plus(coverage);
+            TeamCorrection coverage = correction(team.getValue());
+            corrections.add(coverage);
             teams.add(new TeamTargets(team.getValue(), calculator.withGoalCoverage(calculator.summarize(new MeasurableTargetsCalculator.Data(
                 byTeamEvents.getOrDefault(key, List.of()),
                 byTeamSuggestions.getOrDefault(key, List.of()),
@@ -162,12 +173,20 @@ public class MeasurableTargetsService {
                 byTeamReviews.getOrDefault(key, List.of()),
                 byTeamSessions.getOrDefault(key, List.of()),
                 gapKeys(byTeamFindings.getOrDefault(key, List.of())),
-                filter::includesInstant, now)), coverage)));
+                filter::includesInstant, now)), List.of(coverage), false)));
+        }
+        // Teams with SMART goals but no v1 count as "not started" (they get no card of their own).
+        if (filter.allTeams() && coverageHistoryService != null) {
+            Set<String> seen = new HashSet<>(names.keySet());
+            for (String team : coverageHistoryService.teamsWithGoals()) {
+                if (team == null || team.isBlank() || !seen.add(ValidationFilter.key(team))) continue;
+                corrections.add(new TeamCorrection(team.trim(), null, null));
+            }
         }
 
         Set<String> inScope = names.keySet();
         Function<String, Boolean> pooled = team -> team != null && inScope.contains(ValidationFilter.key(team));
-        TeamTargets overall = new TeamTargets(ValidationSummaryService.OVERALL_ID, calculator.withGoalCoverage(calculator.summarize(
+        TeamTargets overall = new TeamTargets(OVERALL_ID, calculator.withGoalCoverage(calculator.summarize(
             new MeasurableTargetsCalculator.Data(
                 events.stream().filter(e -> pooled.apply(e.getTeamId())).toList(),
                 suggestions.stream().filter(s -> pooled.apply(s.getTeamCode())).toList(),
@@ -175,7 +194,7 @@ public class MeasurableTargetsService {
                 reviews.stream().filter(r -> pooled.apply(r.getTeamId())).toList(),
                 sessions.stream().filter(s -> pooled.apply(s.getTeamId())).toList(),
                 gapKeys(findings.stream().filter(f -> pooled.apply(f.getTeamCode())).toList()),
-                filter::includesInstant, now)), pooledCoverage));
+                filter::includesInstant, now, data.overviewSessions(), true)), corrections, true));
         return new Result(teams, overall);
     }
 

@@ -1,91 +1,80 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { sendReviewHeartbeat } from '../api';
 
-// How often the open Results page reports in, and how long without any interaction ends the
-// review (the server applies the same 30-minute cutoff and ends the session at the last
-// interaction, so idle time is never counted).
-const HEARTBEAT_INTERVAL_MS = 60_000;
-const IDLE_CUTOFF_MS = 30 * 60_000;
+// T6 (REQ-407). Keep in step with synctrace.validation.review.* in application.properties.
+/** How often an open, visible page beats while the teacher is active. */
+export const REVIEW_HEARTBEAT_INTERVAL_MS = 30_000;
+/** No mouse, key or scroll activity for this long: the page stops beating (idle time is not counted). */
+export const REVIEW_IDLE_THRESHOLD_MS = 2 * 60_000;
+
+/** Where the beats come from: a team's results page (opened from the Overview), or the Overview. */
+export const REVIEW_PAGE = { TEAM_RESULTS: 'team_results', OVERVIEW: 'overview' };
+
 const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'touchstart'];
 
+function newSessionId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 /**
- * Invisible teacher review session (REQ-407, target T6): while a teacher has `teamCode`'s
- * Traceability Results open, report every minute how long since they last interacted. The
- * session ends when they leave the page or switch team (cleanup), export the report
- * (call the returned `endForExport`), or stop interacting for 30 minutes; the next interaction
- * after that starts a new session.
+ * Invisible T6 heartbeat. While `page` is open (for `teamCode` on a team's results page), beat
+ * every 30 s, but only while the tab is visible and the teacher was active in the last 2 minutes.
+ * When the tab is hidden or the teacher goes idle, one inactive beat closes the counted interval;
+ * the next activity resumes beating. Leaving the page (or switching team) sends an end beat.
+ * The server counts active time from the beats and groups visits into reviews.
  */
-export function useReviewSession(teamCode, enabled = true) {
-  const lastInteraction = useRef(0); // set when the effect starts
-  const ended = useRef(false);
-  const teamRef = useRef(teamCode);
-
-  // Layout effects run before passive cleanups, so the cleanup below already sees the new team
-  // and can tell a team switch from leaving the page.
-  useLayoutEffect(() => {
-    teamRef.current = teamCode;
-  }, [teamCode]);
-
+export function useReviewSession(page, teamCode = null, enabled = true) {
   useEffect(() => {
-    if (!enabled || !teamCode) return undefined;
+    if (!enabled || !page) return undefined;
+    if (page === REVIEW_PAGE.TEAM_RESULTS && !teamCode) return undefined;
 
-    lastInteraction.current = Date.now();
-    ended.current = false;
-    const idleMs = () => Date.now() - lastInteraction.current;
+    const sessionId = newSessionId();
+    let lastActivity = Date.now();
+    let beating = false; // last beat sent was an active one
+    let closed = false;
 
-    const beat = () => {
-      if (ended.current) return;
-      if (idleMs() >= IDLE_CUTOFF_MS) {
-        ended.current = true;
-        sendReviewHeartbeat(teamCode, 'end', { idleMs: idleMs(), reason: 'idle' });
-        return;
+    const visible = () => document.visibilityState === 'visible';
+    const active = () => visible() && Date.now() - lastActivity < REVIEW_IDLE_THRESHOLD_MS;
+    const send = (event, isActive) => sendReviewHeartbeat({ page, teamCode, sessionId, event, active: isActive });
+
+    const tick = () => {
+      if (closed) return;
+      if (active()) {
+        send('beat', true);
+        beating = true;
+      } else if (beating) {
+        send('beat', false); // hidden or idle: stop counting here
+        beating = false;
       }
-      sendReviewHeartbeat(teamCode, 'beat', { idleMs: idleMs() });
     };
 
-    const onActivity = (event) => {
-      lastInteraction.current = Date.now();
-      // Merely moving the mouse (e.g. away from the Export dialog) does not reopen a review.
-      if (ended.current && event?.type !== 'pointermove') {
-        // Back after an idle end or an export: a new session starts now.
-        ended.current = false;
-        beat();
-      }
+    const onActivity = () => {
+      lastActivity = Date.now();
+      if (!beating && visible()) tick(); // back from idle: resume at once
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') onActivity();
+      if (visible()) lastActivity = Date.now();
+      tick();
     };
-    const onPageHide = () => {
-      if (!ended.current) sendReviewHeartbeat(teamCode, 'end', { idleMs: idleMs(), reason: 'left' });
-      ended.current = true;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      send('end', active());
     };
 
-    beat();
-    const timer = setInterval(beat, HEARTBEAT_INTERVAL_MS);
+    tick();
+    const timer = setInterval(tick, REVIEW_HEARTBEAT_INTERVAL_MS);
     ACTIVITY_EVENTS.forEach((type) => window.addEventListener(type, onActivity, { passive: true }));
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pagehide', close);
 
     return () => {
       clearInterval(timer);
       ACTIVITY_EVENTS.forEach((type) => window.removeEventListener(type, onActivity));
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', onPageHide);
-      if (!ended.current) {
-        // Unmount = left the page; a different team = switched team.
-        const reason = teamRef.current && teamRef.current !== teamCode ? 'team_switch' : 'left';
-        sendReviewHeartbeat(teamCode, 'end', { idleMs: idleMs(), reason });
-      }
-      ended.current = true;
+      window.removeEventListener('pagehide', close);
+      close();
     };
-  }, [teamCode, enabled]);
-
-  /** The report was exported: that ends this review. */
-  const endForExport = useCallback(() => {
-    if (!enabled || !teamCode || ended.current) return;
-    ended.current = true;
-    sendReviewHeartbeat(teamCode, 'end', { idleMs: Date.now() - lastInteraction.current, reason: 'export' });
-  }, [teamCode, enabled]);
-
-  return { endForExport };
+  }, [page, teamCode, enabled]);
 }

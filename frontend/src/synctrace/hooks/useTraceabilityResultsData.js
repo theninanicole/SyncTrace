@@ -5,7 +5,6 @@ import {
   getContinuityFindings,
   getContinuityAnalysisStatus,
   getContinuitySummary,
-  getCoverageVersions,
   getDiagnosticRecommendations,
   getLatestMappingActivity,
   reviewContinuityFinding,
@@ -43,7 +42,6 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
   const [analysisStatus, setAnalysisStatus] = useState(null);
   const [mappingActivity, setMappingActivity] = useState(null);
   const [summary, setSummary] = useState(null);
-  const [coverageVersions, setCoverageVersions] = useState([]);
   // Switching teams quickly can leave an older request in flight; only the latest may
   // write state, otherwise one team's findings can land on another team's matrix.
   const requestIdRef = useRef(0);
@@ -58,14 +56,13 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       setAiRecommendations([]);
       setAnalysisStatus(null);
       setSummary(null);
-      setCoverageVersions([]);
       setLoading(false);
       return;
     }
 
     if (!silent) setLoading(true);
     try {
-      const [goalList, allGoalComponents, findingsData, analysisStatusData, recommendationsData, activity, summaryData, versionsData] = await Promise.all([
+      const [goalList, allGoalComponents, findingsData, analysisStatusData, recommendationsData, activity, summaryData] = await Promise.all([
         getSmartGoals(teamCode || undefined),
         getAllGoalComponents(teamCode || undefined),
         teamCode ? getContinuityFindings(teamCode).catch(() => ({ findings: [] })) : { findings: [] },
@@ -73,7 +70,6 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
         teamCode ? getDiagnosticRecommendations(teamCode).catch(() => ({ recommendations: [] })) : { recommendations: [] },
         teamCode ? getLatestMappingActivity(teamCode).catch(() => null) : null,
         teamCode && includeSummary ? getContinuitySummary(teamCode).catch(() => null) : null,
-        teamCode ? getCoverageVersions(teamCode).catch(() => ({ versions: [] })) : { versions: [] },
       ]);
       if (requestId !== requestIdRef.current) return;
       setGoals(goalList);
@@ -83,7 +79,6 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
       setAiRecommendations(recommendationsData.recommendations || []);
       setMappingActivity(activity);
       setSummary(summaryData);
-      setCoverageVersions(versionsData?.versions || []);
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
       if (!silent) showToast?.(err.message, 'error');
@@ -229,7 +224,6 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     rows,
     activeDocTypes,
     metrics,
-    coverageVersions,
     aiFindings: currentFindings,
     aiRecommendations: currentRecommendations,
     analysisStatus: analysisCurrent ? analysisStatus : null,

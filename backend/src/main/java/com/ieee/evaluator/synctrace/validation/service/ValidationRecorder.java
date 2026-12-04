@@ -1,5 +1,7 @@
 package com.ieee.evaluator.synctrace.validation.service;
 
+import com.ieee.evaluator.synctrace.validation.model.OverviewSession;
+import com.ieee.evaluator.synctrace.validation.model.ReviewSession;
 import com.ieee.evaluator.synctrace.validation.model.ValidationEvent;
 import com.ieee.evaluator.synctrace.validation.repository.ValidationEventRepository;
 import jakarta.annotation.PreDestroy;
@@ -15,7 +17,7 @@ import java.util.concurrent.*;
 /**
  * Writes validation metrics off the request path. Every call only enqueues work onto one
  * dedicated background thread, so recording never adds a blocking database call to a user's
- * request; tasks run strictly one at a time, so stage-session updates never race each other.
+ * request; tasks run strictly one at a time, so session updates never race each other.
  * Any failure while writing is logged and dropped: a metric must never break the user's action.
  */
 @Slf4j
@@ -27,9 +29,7 @@ public class ValidationRecorder {
     private final Executor executor;
     private final ExecutorService ownedExecutor;
     private final ValidationEventRepository eventRepository;
-    private final StageSessionService stageSessionService;
     private final CoverageService coverageService;
-    private final ValidationSummaryService summaryService;
     private final Clock clock;
     // Teacher review sessions (T6); optional so the recorder still works without them in tests.
     private ReviewSessionService reviewSessionService;
@@ -48,22 +48,17 @@ public class ValidationRecorder {
     }
 
     @Autowired
-    public ValidationRecorder(ValidationEventRepository eventRepository, StageSessionService stageSessionService,
-            CoverageService coverageService, ValidationSummaryService summaryService) {
-        this(newBackgroundExecutor(), eventRepository, stageSessionService, coverageService, summaryService,
-            Clock.systemUTC());
+    public ValidationRecorder(ValidationEventRepository eventRepository, CoverageService coverageService) {
+        this(newBackgroundExecutor(), eventRepository, coverageService, Clock.systemUTC());
     }
 
     /** @param executor where writes run; tests pass {@code Runnable::run} to run them inline */
     public ValidationRecorder(Executor executor, ValidationEventRepository eventRepository,
-            StageSessionService stageSessionService, CoverageService coverageService,
-            ValidationSummaryService summaryService, Clock clock) {
+            CoverageService coverageService, Clock clock) {
         this.executor = executor;
         this.ownedExecutor = executor instanceof ExecutorService service ? service : null;
         this.eventRepository = eventRepository;
-        this.stageSessionService = stageSessionService;
         this.coverageService = coverageService;
-        this.summaryService = summaryService;
         this.clock = clock;
     }
 
@@ -83,20 +78,14 @@ public class ValidationRecorder {
     }
 
     public void recordEvent(ValidationEvent event) {
-        submit("event " + event.getMetricCode(), () -> {
-            eventRepository.save(event);
-            summaryService.refreshTeam(event.getTeamId());
-        });
+        submit("event " + event.getMetricCode(), () -> eventRepository.save(event));
     }
 
-    /** M7: snapshot coverage after a recommendations step (success, failed or timeout). */
+    /** T5 (M7): snapshot coverage after a recommendations step (success, failed or timeout). */
     public void recordCoverage(String teamId, String analysisRunId, String recommendationStatus) {
         if (teamId == null || teamId.isBlank()) return;
         Instant at = now();
-        submit("coverage", () -> {
-            coverageService.record(teamId.trim(), analysisRunId, recommendationStatus, at);
-            summaryService.refreshTeam(teamId);
-        });
+        submit("coverage", () -> coverageService.record(teamId.trim(), analysisRunId, recommendationStatus, at));
     }
 
     /** T2: a team-wide Analyze run finished; save the team's coverage as its next version. */
@@ -106,50 +95,21 @@ public class ValidationRecorder {
         submit("goal coverage version", () -> goalCoverageHistoryService.record(teamId.trim(), analysisRunId, at));
     }
 
-    /** M4 heartbeat; {@code at} is when the request arrived, not when the write runs. */
-    public void heartbeat(String teamId, String stageCode, boolean visible) {
-        if (teamId == null || stageCode == null) return;
+    /**
+     * T6: a beat from a teacher's page. {@code teamId} is the team for the team's results page and
+     * null for the Overview page; {@code active} = tab visible and recent activity; {@code end} = page closed.
+     */
+    public void reviewBeat(String page, String teamId, String teacherId, String clientSessionId,
+            boolean active, boolean end) {
+        if (reviewSessionService == null || teacherId == null || clientSessionId == null) return;
         Instant at = now();
-        submit("heartbeat", () -> stageSessionService.heartbeat(teamId.trim(), stageCode, visible, at));
-    }
-
-    /** M4: a link was added, removed, accepted or edited in a stage (reopens a finalized stage). */
-    public void linkChanged(String teamId, String stageKey) {
-        String stageCode = StageKeys.toCode(stageKey);
-        if (teamId == null || stageCode == null) return;
-        Instant at = now();
-        submit("link change", () -> stageSessionService.linkChanged(teamId.trim(), stageCode, at));
-    }
-
-    /** M4: Save Mapping with a stage selected. */
-    public void stageSaved(String teamId, String stageKey, String userId) {
-        String stageCode = StageKeys.toCode(stageKey);
-        if (teamId == null || stageCode == null) return;
-        Instant at = now();
-        submit("stage finalize", () -> {
-            stageSessionService.finalizeStage(teamId.trim(), stageCode, userId, at);
-            summaryService.refreshTeam(teamId);
-        });
-    }
-
-    /** T6: the teacher's Traceability Results page for a team is open; {@code idleMs} since the last interaction. */
-    public void reviewHeartbeat(String teamId, String teacherId, long idleMs) {
-        if (reviewSessionService == null || teamId == null || teacherId == null) return;
-        Instant at = now();
-        submit("review heartbeat", () -> reviewSessionService.heartbeat(teamId.trim(), teacherId, idleMs, at));
-    }
-
-    /** T6: the teacher left the page, switched team, exported, or went idle. */
-    public void reviewEnded(String teamId, String teacherId, String reason, long idleMs) {
-        if (reviewSessionService == null || teamId == null || teacherId == null) return;
-        Instant at = now();
-        submit("review end", () -> reviewSessionService.end(teamId.trim(), teacherId, reason, idleMs, at));
-    }
-
-    /** M5 data changed through the existing suggestion code; refresh the stored summary. */
-    public void teamChanged(String teamId) {
-        if (teamId == null || teamId.isBlank()) return;
-        submit("summary refresh", () -> summaryService.refreshTeam(teamId));
+        if (ReviewSession.TEAM_RESULTS.equals(page) && teamId != null) {
+            submit("review heartbeat", () -> reviewSessionService.teamResultsBeat(
+                teamId.trim(), teacherId, clientSessionId, active, end, at));
+        } else if (OverviewSession.PAGE.equals(page)) {
+            submit("overview heartbeat", () -> reviewSessionService.overviewBeat(
+                teacherId, clientSessionId, active, end, at));
+        }
     }
 
     /**

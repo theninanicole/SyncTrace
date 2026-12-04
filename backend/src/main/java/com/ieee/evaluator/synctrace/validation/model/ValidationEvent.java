@@ -5,7 +5,7 @@ import lombok.Data;
 
 import java.time.Instant;
 
-/** One measured operation (M1, M2, M3, M6, M8). Created by db/migration V1. */
+/** One measured operation (M1, M2, M3, M8). Created by db/migration V1. */
 @Data
 @Entity
 @Table(name = "validation_events")

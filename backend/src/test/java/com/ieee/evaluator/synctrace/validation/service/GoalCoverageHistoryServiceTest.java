@@ -70,6 +70,9 @@ class GoalCoverageHistoryServiceTest {
             saved.add(inv.getArgument(0));
             return inv.getArgument(0);
         });
+        when(repository.findTopByTeamIdIgnoreCaseOrderByVersionAscIdAsc(anyString()))
+            .thenAnswer(inv -> saved.isEmpty() ? Optional.empty() : Optional.of(saved.get(0)));
+        when(repository.findByTeamIdIgnoreCaseOrderByVersionAscIdAsc(anyString())).thenAnswer(inv -> List.copyOf(saved));
     }
 
     @Test
@@ -128,5 +131,91 @@ class GoalCoverageHistoryServiceTest {
         matrix = List.of(row(1), row(2));
         assertNull(service.record("TEAM-A", "run-1", AT));
         verify(repository, never()).save(any());
+    }
+
+    // ── "Finish correction" (v2) ────────────────────────────────────────────
+
+    /** A goal with every SRS kind and the SDD kinds given (all four = SDD covered). */
+    private static GoalCluster srsSdd(long goalId, boolean sddComplete) {
+        Map<DocType, List<TraceComponent>> cells = new EnumMap<>(DocType.class);
+        cells.put(DocType.SRS, TraceabilityClusterService.requiredKinds(DocType.SRS).stream().map(k -> component(k)).toList());
+        cells.put(DocType.SDD, sddComplete
+            ? TraceabilityClusterService.requiredKinds(DocType.SDD).stream().map(k -> component(k)).toList()
+            : List.of(component(ArtifactKind.CLASS)));
+        return cluster(goalId, cells);
+    }
+
+    private static GoalCluster withStd(GoalCluster row) {
+        Map<DocType, List<TraceComponent>> cells = new EnumMap<>(row.componentsByDocType());
+        cells.put(DocType.STD, List.of(component(null)));
+        return new GoalCluster(row.primary(), List.of(), cells);
+    }
+
+    @Test
+    void v2IsTheLatestAnalyzeRunAfterTheMappingChanged() {
+        // v1: 4 goals, SRS + SDD started, 6 of 8 cells covered but only 2 goals complete = 50 %.
+        matrix = List.of(srsSdd(1, true), srsSdd(2, true), srsSdd(3, false), srsSdd(4, false));
+        GoalCoverageVersion v1 = service.record("TEAM-A", "run-1", AT);
+        assertEquals(6, v1.getCoveredCells());
+        assertEquals(8, v1.getTotalCells());
+        assertEquals(50.0, v1.coverage().pct());
+        assertEquals(MeasurableTargetsCalculator.PENDING_CORRECTION, service.correction("TEAM-A").state());
+
+        // The team fixes every SDD and runs Analyze again: that run is v2, 4 of 4 goals = 100 %.
+        matrix = List.of(srsSdd(1, true), srsSdd(2, true), srsSdd(3, true), srsSdd(4, true));
+        GoalCoverageVersion corrected = service.record("TEAM-A", "run-2", AT.plusSeconds(600));
+        var correction = service.correction("TEAM-A");
+        assertSame(corrected, correction.v2());
+        assertEquals(1.0, correction.v2Ratio());
+        assertEquals(4, corrected.getGoalsCompleteOnV1Stages());
+        assertEquals(100.0, correction.v2OnV1StagesPct());
+
+        // Also starting STD with 2 of 4 goals: the newest run replaces v2. Only 2 goals are complete
+        // in every stage = 50 % (10 of 12 cells); on v1's stages still 50 % → 100 %.
+        matrix = List.of(withStd(srsSdd(1, true)), withStd(srsSdd(2, true)), srsSdd(3, true), srsSdd(4, true));
+        GoalCoverageVersion withStd = service.record("TEAM-A", "run-3", AT.plusSeconds(1200));
+        assertEquals(10, withStd.getCoveredCells());
+        assertEquals(12, withStd.getTotalCells());
+        assertEquals(4, withStd.getGoalsCompleteOnV1Stages());
+        correction = service.correction("TEAM-A");
+        assertSame(withStd, correction.v2());
+        assertEquals(50.0, correction.v1Pct());
+        assertEquals(0.5, correction.v2Ratio());
+        assertEquals(100.0, correction.v2OnV1StagesPct());
+    }
+
+    @Test
+    void aRerunWithV1sLinksIsNotACorrection() {
+        matrix = List.of(row(1, DocType.SRS), cluster(2, Map.of(DocType.SRS, List.of(component(ArtifactKind.USE_CASE)))));
+        GoalCoverageVersion v1 = service.record("TEAM-A", "run-1", AT);
+        service.record("TEAM-A", "run-2", AT.plusSeconds(60));
+
+        var correction = service.correction("TEAM-A");
+        assertSame(v1, correction.v1());
+        assertNull(correction.v2(), "same links as v1: still pending correction");
+        assertEquals(MeasurableTargetsCalculator.PENDING_CORRECTION, correction.state());
+    }
+
+    @Test
+    void theNewestChangedRunCountsEvenAfterARerunWithV1sLinks() {
+        GoalCluster g1 = row(1, DocType.SRS);
+        GoalCluster partial = cluster(2, Map.of(DocType.SRS, List.of(component(ArtifactKind.USE_CASE))));
+        matrix = List.of(g1, partial);
+        service.record("TEAM-A", "run-1", AT);
+        matrix = List.of(g1, row(2, DocType.SRS));
+        GoalCoverageVersion corrected = service.record("TEAM-A", "run-2", AT.plusSeconds(60));
+        // Back to v1's links: this run is not a correction, so the earlier changed run stays v2.
+        matrix = List.of(g1, partial);
+        service.record("TEAM-A", "run-3", AT.plusSeconds(120));
+
+        assertSame(corrected, service.correction("TEAM-A").v2());
+    }
+
+    @Test
+    void noVersionsMeansNotStarted() {
+        var correction = service.correction("TEAM-A");
+        assertNull(correction.v1());
+        assertNull(correction.v2());
+        assertEquals(MeasurableTargetsCalculator.NOT_STARTED, correction.state());
     }
 }

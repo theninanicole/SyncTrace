@@ -32,11 +32,11 @@ const PERIODS = [
 // The measurable SMART Goal targets (REQ-408).
 const TARGET_HINTS = {
   T1: 'Server time of each SMART Goal extraction, component extraction (per document) and repository ingestion (per repository). Each run must succeed within 5 minutes.',
-  T2: 'Covered cells ÷ (goal rows × stages started), saved as a new version after every Analyze run. v1 is the first attempt; the value is the latest version, and a team is measured only once it has a v2 (a correction). Each version is labelled against the one before it, comparing only the stages that version had, so starting a new stage is not a step back.',
+  T2: 'v1 is the matrix at the team’s first Analyze run; v2 is the team’s latest Analyze run after its mapping changed from v1 (a rerun with v1’s links doesn’t count). A team’s v2 coverage = complete SMART goals ÷ all SMART goals. A goal is complete when it is covered in every stage started in v2: it has every required component of that stage and no open AI gap targets it. The value is the average of the scored teams’ v2 coverage. v1 → v2 compares v1’s stages only. Teams met is for information.',
   T3: 'Accepted + edited ÷ (accepted + edited + rejected) AI-suggested links. Pending and stale suggestions are not in the rate.',
   T4: 'Confirmed ÷ (confirmed + dismissed) gaps, by teachers or students. Each gap counts once by its latest decision; decisions carry forward to re-runs. Unreviewed gaps are not counted.',
   T5: 'Detected gaps that received both a diagnostic explanation and a recommendation, over every analysis run that found a gap.',
-  T6: 'One teacher session on a team’s Traceability Results, until they leave, switch team, export, or stop interacting for 30 minutes (idle time is not counted).',
+  T6: 'Active time a teacher spends on a team’s results page opened from the Overview: counted only while the tab is visible and there was mouse, key or scroll activity in the last 2 minutes. Visits by the same teacher to the same team at most 30 minutes apart form one review. Met when the average review time is within 10 minutes; Over limit and Teams met are for information. Overview time is shown but given to no team.',
   T7: 'Server time to build and render the audit report, per export format.',
 };
 
@@ -46,8 +46,10 @@ function formatDuration(ms) {
   if (ms === null || ms === undefined) return '—';
   if (ms < 1_000) return `${Math.round(ms)} ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-  const minutes = Math.floor(ms / 60_000);
-  const seconds = Math.round((ms % 60_000) / 1000);
+  // Round to whole seconds first, so 36m 59.6s reads 37m 00s, not 36m 60s.
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
   return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
 }
 
@@ -62,7 +64,8 @@ function formatPct(value) {
   return value === null || value === undefined ? '—' : `${value}%`;
 }
 
-function ResultBadge({ met }) {
+function ResultBadge({ met, notYetMeasurable = false }) {
+  if (notYetMeasurable) return <span className="status-chip vm-chip--none">Not yet measurable</span>;
   if (met === true) return <span className="status-chip status-chip--sent">Met</span>;
   if (met === false) return <span className="status-chip status-chip--critical">Not met</span>;
   return <span className="status-chip vm-chip--none">No data</span>;
@@ -77,28 +80,14 @@ function targetDetail(target) {
     case 'T7':
       return target.failed ? `${target.failed} failed` : '';
     case 'T2': {
-      const plural = (n, word) => `${n} team${n === 1 ? '' : 's'} ${word}`;
-      // Teams without a score yet: mapping changed but not analyzed, or not updated since v1.
-      const waiting = [
-        d.awaitingAnalysisTeams ? plural(d.awaitingAnalysisTeams, 'updated the mapping · run Analyze to score it') : '',
-        d.uncorrectedTeams ? plural(d.uncorrectedTeams, 'not updated since v1') : '',
-      ].filter(Boolean);
-      if (!d.totalCells) {
-        if (!d.versions) return 'No analysis run yet';
-        if (d.teams <= 1) {
-          return d.awaitingAnalysisTeams
-            ? 'Mapping updated since the last analysis · run Analyze to see the new score'
-            : 'No score until the mapping is updated and analyzed (v2 or later)';
-        }
-        return waiting.join(' · ') || 'No score yet';
-      }
+      const n = (count, word) => `${count ?? 0} team${count === 1 ? '' : 's'} ${word}`;
       const parts = [
-        `${d.fullyCoveredGoals} of ${target.count} SMART goals fully covered · ${d.activeStages} stages started`,
-        `${d.partialGoals} partial · ${d.unmappedGoals} unmapped`,
-        `v1 ${formatPct(d.initialPct)} → now ${formatPct(d.latestOnInitialStagesPct)} on v1's stages`,
+        n(d.scoredTeams, 'scored'),
+        n(d.pendingTeams, 'pending correction'),
+        n(d.notStartedTeams, 'not started'),
       ];
-      if (d.teams > 1) parts.push(`${d.correctedTeams} of ${d.teams} teams scored`);
-      return [...parts, ...waiting].join(' · ');
+      if (d.notYetMeasurable) parts.push(`Not yet measurable: needs ${d.minTeams} teams scored`);
+      return parts.join(' · ');
     }
     case 'T3':
       return `${d.accepted} accepted · ${d.edited} edited · ${d.rejected} rejected · ${d.pending} pending`;
@@ -108,8 +97,23 @@ function targetDetail(target) {
       return d.gapsDetected
         ? `${d.gapsWithBoth} of ${d.gapsDetected} gaps explained · latest run ${formatPct(d.latestRunPct)}`
         : 'No gaps detected yet';
-    case 'T6':
-      return d.inProgress ? `${d.inProgress} in progress` : '';
+    case 'T6': {
+      const parts = [];
+      if (target.count) parts.push(`${target.count} review${target.count === 1 ? '' : 's'} from ${d.sessions} session${d.sessions === 1 ? '' : 's'}`);
+      if (d.inProgress) parts.push(`${d.inProgress} in progress`);
+      if (d.notYetMeasurable) {
+        parts.push(`Not yet measurable: ${d.teamsWithReviews} of ${d.minTeams} teams reviewed`);
+      }
+      if (d.overviewSessions !== undefined) {
+        parts.push(d.overviewSessions
+          ? `Overview time ${formatDuration(d.overviewMs)} total · ${formatDuration(d.overviewAverageMs)} average (not given to any team)`
+          : 'No Overview time yet');
+      }
+      if (d.untaggedExcluded) {
+        parts.push(`${d.untaggedExcluded} older session${d.untaggedExcluded === 1 ? '' : 's'} excluded (page unknown)`);
+      }
+      return parts.length ? parts.join(' · ') : 'No reviews yet';
+    }
     default:
       return '';
   }
@@ -131,33 +135,34 @@ function formatTeamsMet(tally) {
   return tally ? `${tally.met} of ${tally.measured}` : '—';
 }
 
-// Same badges as the IEEE evaluator's submission history.
-const VERSION_BADGE = {
-  IMPROVED: 'eval-status-badge eval-status-badge--improved',
-  WORSENED: 'eval-status-badge eval-status-badge--worsened',
-};
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
-/** T2: one team's coverage versions, oldest first, labelled like the IEEE submission history. */
-function CoverageVersions({ history }) {
-  if (!history?.length) return null;
+/** T2: one line per scored team: v2 coverage, complete goals, stages started, v1 → v2 on v1's stages, when v2 was analyzed. */
+function CorrectionTeams({ teams, passRule }) {
+  if (!teams?.length && !passRule) return null;
   return (
-    <ol className="vm-versions" aria-label="SMART Goal coverage versions">
-      {history.map((v) => (
-        <li key={v.version} className="vm-versions__item"
-          title={`${v.fullyCoveredGoals} of ${v.goals} SMART goals fully covered · ${v.activeStages} stages · ${new Date(v.createdAt).toLocaleString()}`}>
-          <span className="vm-versions__label">v{v.version}</span>
-          <span className="vm-num">{formatPct(v.pct)}</span>
-          <span className={VERSION_BADGE[v.status] || 'eval-status-badge eval-status-badge--same'}>{v.status}</span>
-        </li>
-      ))}
-    </ol>
+    <>
+      {passRule && <div className="vm-detail">Pass rule: {passRule}</div>}
+      {teams?.length > 0 && (
+        <ul className="vm-correction-teams" aria-label="Scored teams">
+          {teams.map((t) => (
+            <li key={t.teamId}>
+              <strong>{t.teamId}</strong> {formatPct(t.pct)} · {t.fullyCoveredGoals} of {plural(t.goals, 'goal')} complete
+              {' '}· {plural(t.activeStages, 'stage')} started
+              {' '}· v1 → v2 {formatPct(t.v1Pct)} → {formatPct(t.v2OnV1StagesPct)}
+              {' '}· v2 {t.createdAt ? new Date(t.createdAt).toLocaleString() : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
 function TargetRow({ target, overview, teamsMet, part = false }) {
   const timed = isTimed(target);
   const detail = part ? '' : targetDetail(target);
-  const history = !part && target.code === 'T2' ? target.details?.history : null;
+  const t2 = !part && target.code === 'T2' ? target.details : null;
   return (
     <tr className={part ? 'vm-row--part' : undefined}>
       <td>
@@ -168,7 +173,7 @@ function TargetRow({ target, overview, teamsMet, part = false }) {
             <span className="vm-metric-code">{target.code}</span> {target.label}
             <InfoHint text={TARGET_HINTS[target.code]} />
             {detail && <div className="vm-detail">{detail}</div>}
-            <CoverageVersions history={history} />
+            {t2 && <CorrectionTeams teams={t2.teams} passRule={t2.minTeams ? t2.passRule : null} />}
           </>
         )}
       </td>
@@ -178,7 +183,7 @@ function TargetRow({ target, overview, teamsMet, part = false }) {
       <td className="vm-num">{timed ? formatDuration(target.maxMs) : '—'}</td>
       <td className="vm-num">{timed ? (target.overLimit ?? 0) : '—'}</td>
       {overview && <td className="vm-num">{part ? '' : formatTeamsMet(teamsMet[target.code])}</td>}
-      <td><ResultBadge met={target.targetMet} /></td>
+      <td><ResultBadge met={target.targetMet} notYetMeasurable={!part && target.details?.notYetMeasurable === true} /></td>
     </tr>
   );
 }
@@ -230,7 +235,7 @@ function TeamCard({ team, teamsMet = null, teamCount = 0 }) {
         </table>
       </div>
       <p className="tm-muted vm-current-note">
-        Current is the latest run or session for time targets, and the rate for percentage targets.
+        Current is the latest run (or, for T6, the latest review) for time targets, and the rate for percentage targets.
       </p>
     </section>
   );

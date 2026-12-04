@@ -92,6 +92,8 @@ public class TraceabilityClusterService {
         Set<Long> members = new HashSet<>(cluster.memberGoalIds());
         for (ContinuityFinding finding : openFindings) {
             if (finding.getGoalId() == null || !members.contains(finding.getGoalId())) continue;
+            // An uncategorized finding names no stage (and Set.of rejects contains(null)).
+            if (finding.getCategory() == null) continue;
             if (GapCategory.REVIEW_INCOMPLETE.equals(finding.getCategory())) {
                 stages.addAll(MATRIX_DOC_TYPES);
             } else if (GapCategory.AI.contains(finding.getCategory()) && finding.getDocTypeTo() != null) {

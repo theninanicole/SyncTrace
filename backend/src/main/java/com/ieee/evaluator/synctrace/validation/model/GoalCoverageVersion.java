@@ -11,7 +11,8 @@ import java.util.Map;
 /**
  * One version of a team's SMART Goal coverage (T2), saved after each team-wide Analyze run.
  * v1 is the team's first attempt; every later version is a correction, labelled against the
- * version before it the way the IEEE evaluator labels resubmissions.
+ * version before it the way the IEEE evaluator labels resubmissions. The newest version whose
+ * links differ from v1's is the team's v2, the one T2 scores.
  */
 @Data
 @Entity
@@ -71,6 +72,13 @@ public class GoalCoverageVersion {
     @Column(name = "mapping_hash", length = 64)
     private String mappingHash;
 
+    /**
+     * Goals fully covered in every stage the team's v1 had started, so a later version can be
+     * compared with v1 like for like. Null on versions saved before it was stored.
+     */
+    @Column(name = "goals_complete_on_v1_stages")
+    private Integer goalsCompleteOnV1Stages;
+
     /** INITIAL, IMPROVED, SAME or WORSENED, against the previous version. */
     @Column(nullable = false, length = 10)
     private String status;
@@ -83,8 +91,9 @@ public class GoalCoverageVersion {
             fullyCoveredGoals, partialGoals, unmappedGoals);
     }
 
+    /** Goal-based coverage: goals fully covered in every started stage ÷ goals, percent. */
     public Double coveragePct() {
-        return totalCells == 0 ? null : Math.round(1000.0 * coveredCells / totalCells) / 10.0;
+        return coverage().pct();
     }
 
     public Map<String, Integer> stageCoverageMap() {

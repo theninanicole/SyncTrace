@@ -240,6 +240,63 @@ class AuditExportServiceTest {
         assertTrue(service.exportAuditReport(TEAM, "pdf").length > 0);
     }
 
+    @Test
+    void alignmentIsGoalBasedOnTheReachedStagesAndTheCurrentAnalysis() throws Exception {
+        // Only SRS is reached. G1 has every SRS component; G2 too, but an open AI gap says they
+        // don't realize it; G3 has only a use case. Only G1 is fully covered: 1 of 3 goals.
+        Map<DocType, List<TraceComponent>> complete1 = new EnumMap<>(DocType.class);
+        complete1.put(DocType.SRS, List.of(
+            component(10L, "UC-01", "UC-01", DocType.SRS, ArtifactKind.USE_CASE),
+            component(11L, "AD-01", "AD-01", DocType.SRS, ArtifactKind.ACTIVITY),
+            component(12L, "WF-01", "WF-01", DocType.SRS, ArtifactKind.WIREFRAME)));
+        Map<DocType, List<TraceComponent>> complete2 = new EnumMap<>(DocType.class);
+        complete2.put(DocType.SRS, List.of(
+            component(20L, "UC-02", "UC-02", DocType.SRS, ArtifactKind.USE_CASE),
+            component(21L, "AD-02", "AD-02", DocType.SRS, ArtifactKind.ACTIVITY),
+            component(22L, "WF-02", "WF-02", DocType.SRS, ArtifactKind.WIREFRAME)));
+        Map<DocType, List<TraceComponent>> useCaseOnly = new EnumMap<>(DocType.class);
+        useCaseOnly.put(DocType.SRS, List.of(component(30L, "UC-03", "UC-03", DocType.SRS, ArtifactKind.USE_CASE)));
+        when(clusterService.clustersForTeam(TEAM)).thenReturn(List.of(
+            new GoalCluster(goal(1L, "Goal one", SmartGoal.GoalKind.GENERAL, null), List.of(), complete1),
+            new GoalCluster(goal(2L, "Goal two", SmartGoal.GoalKind.GENERAL, null), List.of(), complete2),
+            new GoalCluster(goal(3L, "Goal three", SmartGoal.GoalKind.GENERAL, null), List.of(), useCaseOnly)));
+        ContinuityAnalysisRun run = new ContinuityAnalysisRun();
+        run.setTeamCode(TEAM);
+        run.setLastAnalyzedAt(ANALYZED_AT);
+        when(analysisRunRepository.findByTeamCodeIgnoreCase(TEAM)).thenReturn(Optional.of(run));
+        ContinuityFinding gap = new ContinuityFinding();
+        gap.setId(40L);
+        gap.setTeamCode(TEAM);
+        gap.setGoalId(2L);
+        gap.setCategory(TraceabilityClusterService.GapCategory.MISSING_REQUIREMENT);
+        gap.setSeverity(ContinuityFinding.Severity.HIGH);
+        gap.setDocTypeFrom(DocType.PROPOSAL);
+        gap.setDocTypeTo(DocType.SRS);
+        gap.setDescription("The SRS components don't cover this SMART goal's login requirement.");
+        when(findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(TEAM)).thenReturn(List.of(gap));
+
+        JsonNode summary = objectMapper.readTree(service.exportAuditReport(TEAM, "json")).get("summary");
+        assertEquals(33, summary.get("alignmentPercent").asInt());
+        assertEquals(1, summary.get("fullyCoveredGoals").asInt());
+        assertEquals(2, summary.get("partialGoals").asInt());
+        assertEquals(0, summary.get("unmappedGoals").asInt());
+        assertEquals(2, summary.get("missingCells").asInt(), "only the reached stage counts");
+    }
+
+    @Test
+    void coverageWaitsForAnAnalysisOfTheCurrentMapping() throws Exception {
+        stubTwoGoalTeam(false, null);
+
+        JsonNode summary = objectMapper.readTree(service.exportAuditReport(TEAM, "json")).get("summary");
+        assertTrue(summary.get("alignmentPercent").isNull());
+        assertTrue(summary.get("fullyCoveredGoals").isNull());
+        assertEquals(0, summary.get("unmappedGoals").asInt());
+
+        String csv = new String(service.exportAuditReport(TEAM, "csv"), java.nio.charset.StandardCharsets.UTF_8);
+        String alignmentLine = csv.lines().filter(line -> line.startsWith("Alignment (%)")).findFirst().orElseThrow();
+        assertTrue(alignmentLine.contains("—"), alignmentLine);
+    }
+
     private void stubTwoGoalTeam(boolean analyzed, String findingDescription) {
         SmartGoal login = goal(1L, "Build the login module", SmartGoal.GoalKind.GENERAL, null);
         SmartGoal validate = goal(2L, "Validate credentials", SmartGoal.GoalKind.SPECIFIC, 1L);

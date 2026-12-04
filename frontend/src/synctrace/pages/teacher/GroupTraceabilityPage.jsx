@@ -5,7 +5,7 @@ import ToastMessage from '../../../components/common/ToastMessage';
 import { useToast } from '../../../hooks/useToast';
 import { formatDate } from '../../../utils/dashboardUtils';
 import { useGroupTraceability } from '../../hooks/useGroupTraceability';
-import { useReviewSession } from '../../hooks/useReviewSession';
+import { REVIEW_PAGE, useReviewSession } from '../../hooks/useReviewSession';
 import { STATUS_META } from '../../hooks/useGroupOverview';
 import ComponentDetailModal from '../../components/teacher/ComponentDetailModal';
 import TraceabilityResults from '../../components/common/TraceabilityResults';
@@ -38,8 +38,8 @@ function GroupTraceabilityPage({ teamCode, onBack, onNavigate }) {
     reviewIssue,
     undoIssueReview,
   } = useGroupTraceability(teamCode, showToast);
-  // REQ-407: time the teacher spends monitoring and reviewing this team (invisible).
-  const { endForExport } = useReviewSession(teamCode);
+  // REQ-407 / T6: active time the teacher spends reviewing this team (invisible).
+  useReviewSession(REVIEW_PAGE.TEAM_RESULTS, teamCode);
   const [previewComponent, setPreviewComponent] = useState(null);
   //eslint-disable-next-line no-unused-vars
   const meta = STATUS_META[status];
@@ -57,7 +57,7 @@ function GroupTraceabilityPage({ teamCode, onBack, onNavigate }) {
         subtitle={section || 'Group traceability results'}
         actions={
           <div className="teacher-header-actions">
-            <ExportReportButton showToast={showToast} teamCode={teamCode} onExported={endForExport} />
+            <ExportReportButton showToast={showToast} teamCode={teamCode} />
           </div>
         }
       />

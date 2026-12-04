@@ -14,6 +14,7 @@ import com.ieee.evaluator.synctrace.repository.DiagnosticRecommendationRepositor
 import com.ieee.evaluator.synctrace.repository.TraceabilityMappingActivityRepository;
 import com.ieee.evaluator.synctrace.model.TraceabilityMappingActivity;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
+import com.ieee.evaluator.synctrace.validation.service.FindingReviewService;
 import com.lowagie.text.Document;
 import com.lowagie.text.Element;
 import com.lowagie.text.Font;
@@ -68,6 +69,13 @@ public class AuditExportService {
     private final ContinuityAnalysisRunRepository analysisRunRepository;
     private final TraceabilityMappingActivityRepository mappingActivityRepository;
     private final ObjectMapper objectMapper;
+    private FindingReviewService reviewService;
+
+    /** Optional: without it (unit tests) no gap counts as dismissed. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFindingReviewService(FindingReviewService reviewService) {
+        this.reviewService = reviewService;
+    }
 
     public AuditExportService(
             TraceabilityClusterService clusterService,
@@ -178,6 +186,17 @@ public class AuditExportService {
             .map(Map.Entry::getValue)
             .toList();
 
+        // Coverage uses the Results page rule: only the stages the team has reached, a cell covered
+        // when it has every required component and no open (not dismissed) AI gap of the current
+        // analysis targets it, and a goal fully covered only when every reached stage is covered.
+        Set<DocType> activeStages = EnumSet.noneOf(DocType.class);
+        DOC_TYPE_LABELS.keySet().forEach(docType -> {
+            if (clusters.stream().anyMatch(cluster -> !cluster.components(docType).isEmpty())) activeStages.add(docType);
+        });
+        Set<Long> dismissed = reviewService == null || findings.isEmpty()
+            ? Set.of() : reviewService.dismissedFindingIds(findings, teamCode);
+        List<ContinuityFinding> openFindings = findings.stream().filter(f -> !dismissed.contains(f.getId())).toList();
+
         Map<Long, List<DiagnosticRecommendation>> recommendationsByFinding = new HashMap<>();
         List<Long> findingIds = findings.stream().map(ContinuityFinding::getId).filter(Objects::nonNull).toList();
         if (!findingIds.isEmpty()) {
@@ -198,18 +217,24 @@ public class AuditExportService {
             members.forEach(id -> goalCodeByMemberId.put(id, code));
 
             Map<String, List<ComponentRef>> cells = new LinkedHashMap<>();
-            int coveredTypes = 0;
+            Set<DocType> unrealized = TraceabilityClusterService.unrealizedStages(cluster, openFindings);
+            int coveredStages = 0;
+            boolean mappedAny = false;
             for (Map.Entry<DocType, String> docType : DOC_TYPE_LABELS.entrySet()) {
                 List<ComponentRef> refs = cluster.components(docType.getKey()).stream().map(this::toRef).toList();
                 cells.put(docType.getValue(), refs);
-                if (refs.isEmpty()) missingCells++; else coveredTypes++;
+                if (activeStages.contains(docType.getKey())) {
+                    if (!refs.isEmpty()) mappedAny = true;
+                    if (TraceabilityClusterService.stageCovered(cluster, docType.getKey(), unrealized)) coveredStages++;
+                    else missingCells++;
+                }
                 for (ComponentRef ref : refs) {
                     MappedComponent entry = mappedComponents.computeIfAbsent(ref.id(), ignored -> new MappedComponent(ref, new ArrayList<>()));
                     if (!entry.goalCodes().contains(code)) entry.goalCodes().add(code);
                 }
             }
-            if (coveredTypes == 0) unmapped++;
-            else if (coveredTypes < DOC_TYPE_LABELS.size()) partial++;
+            if (!mappedAny) unmapped++;
+            else if (coveredStages < activeStages.size()) partial++;
             else fullyCovered++;
 
             List<String> issues = findings.stream()
@@ -248,15 +273,19 @@ public class AuditExportService {
             .thenComparingInt(f -> severityRank(f.severity())));
 
         Map<String, Integer> coverage = new LinkedHashMap<>();
+        // Like the Results page, coverage is scored only by an analysis of the current mapping;
+        // until then the figures that depend on it are null (shown as "—").
+        boolean scored = analysisCurrent;
         coverage.put("goals", clusters.size());
-        coverage.put("fullyCoveredGoals", fullyCovered);
-        coverage.put("partialGoals", partial);
+        coverage.put("fullyCoveredGoals", scored ? fullyCovered : null);
+        coverage.put("partialGoals", scored ? partial : null);
         coverage.put("unmappedGoals", unmapped);
-        coverage.put("missingCells", missingCells);
+        coverage.put("missingCells", scored ? missingCells : null);
         coverage.put("mappedComponents", mappedComponents.size());
-        coverage.put("alignmentPercent", clusters.isEmpty()
-            ? 0
-            : (int) Math.round((1 - (double) missingCells / (clusters.size() * DOC_TYPE_LABELS.size())) * 100));
+        // Goal-based: goals fully covered in every reached stage ÷ all goals.
+        coverage.put("alignmentPercent", !scored ? null
+            : clusters.isEmpty() || activeStages.isEmpty() ? 0
+            : (int) Math.round(100.0 * fullyCovered / clusters.size()));
 
         Map<String, Object> readiness;
         try {
@@ -427,6 +456,11 @@ public class AuditExportService {
 
     // ── CSV ───────────────────────────────────────────────────────────────────
 
+    /** A coverage figure, or "—" when no analysis of the current mapping has scored it. */
+    private static Object orDash(Object value) {
+        return value == null ? "—" : value;
+    }
+
     private byte[] exportCsv(AuditReport report) {
         StringBuilder csv = new StringBuilder();
         csv.append("Traceability Audit Report\n");
@@ -438,12 +472,12 @@ public class AuditExportService {
         csv.append("Readiness Summary\n");
         appendCsvRow(csv, "Readiness status", humanize(readinessValue(report, "status")));
         appendCsvRow(csv, "Readiness score (%)", readinessValue(report, "readinessScore"));
-        appendCsvRow(csv, "Alignment (%)", report.coverage().get("alignmentPercent"));
+        appendCsvRow(csv, "Alignment (%)", orDash(report.coverage().get("alignmentPercent")));
         appendCsvRow(csv, "SMART goals", report.coverage().get("goals"));
-        appendCsvRow(csv, "Fully covered goals", report.coverage().get("fullyCoveredGoals"));
-        appendCsvRow(csv, "Partially covered goals", report.coverage().get("partialGoals"));
+        appendCsvRow(csv, "Fully covered goals", orDash(report.coverage().get("fullyCoveredGoals")));
+        appendCsvRow(csv, "Partially covered goals", orDash(report.coverage().get("partialGoals")));
         appendCsvRow(csv, "Unmapped goals", report.coverage().get("unmappedGoals"));
-        appendCsvRow(csv, "Missing cells", report.coverage().get("missingCells"));
+        appendCsvRow(csv, "Missing cells", orDash(report.coverage().get("missingCells")));
         appendCsvRow(csv, "Mapped components", report.coverage().get("mappedComponents"));
         appendCsvRow(csv, "Findings", report.findings().size());
         csv.append("\n");
@@ -538,12 +572,12 @@ public class AuditExportService {
         summary.setSpacingBefore(4);
         addSummaryCell(summary, "Readiness status", humanize(readinessValue(report, "status")), boldFont, textFont);
         addSummaryCell(summary, "Readiness score", readinessValue(report, "readinessScore") + "%", boldFont, textFont);
-        addSummaryCell(summary, "Alignment", report.coverage().get("alignmentPercent") + "%", boldFont, textFont);
+        addSummaryCell(summary, "Alignment", report.coverage().get("alignmentPercent") == null ? "—" : report.coverage().get("alignmentPercent") + "%", boldFont, textFont);
         addSummaryCell(summary, "SMART goals", report.coverage().get("goals"), boldFont, textFont);
-        addSummaryCell(summary, "Fully covered goals", report.coverage().get("fullyCoveredGoals"), boldFont, textFont);
-        addSummaryCell(summary, "Partially covered goals", report.coverage().get("partialGoals"), boldFont, textFont);
+        addSummaryCell(summary, "Fully covered goals", orDash(report.coverage().get("fullyCoveredGoals")), boldFont, textFont);
+        addSummaryCell(summary, "Partially covered goals", orDash(report.coverage().get("partialGoals")), boldFont, textFont);
         addSummaryCell(summary, "Unmapped goals", report.coverage().get("unmappedGoals"), boldFont, textFont);
-        addSummaryCell(summary, "Missing cells", report.coverage().get("missingCells"), boldFont, textFont);
+        addSummaryCell(summary, "Missing cells", orDash(report.coverage().get("missingCells")), boldFont, textFont);
         addSummaryCell(summary, "Mapped components", report.coverage().get("mappedComponents"), boldFont, textFont);
         addSummaryCell(summary, "Findings", report.findings().size(), boldFont, textFont);
         summary.completeRow();

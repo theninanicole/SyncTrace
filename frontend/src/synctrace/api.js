@@ -299,7 +299,7 @@ export const analyzeSourceCodeAlignment = async (teamCode, model, sessionId) => 
     return data;
 };
 
-// analysisRunId (optional) ties the two steps of one "Run analysis" together for metric M6.
+// analysisRunId (optional) ties the two steps of one "Run analysis" together (T2 version, T5 coverage).
 export const detectContinuityGaps = async (teamCode, goalId, analysisRunId) => {
     const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/detect-gaps`, {
         method: 'POST',
@@ -315,14 +315,6 @@ export const getContinuityFindings = async (teamCode) => {
     const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/findings/${encodeURIComponent(teamCode)}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Failed to load continuity findings.');
-    return data;
-};
-
-// T2: the team's SMART Goal coverage versions (one per Analyze run), oldest first.
-export const getCoverageVersions = async (teamCode) => {
-    const response = await authorizedFetch(`${API_BASE_URL}/synctrace/continuity/coverage-versions/${encodeURIComponent(teamCode)}`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Failed to load coverage versions.');
     return data;
 };
 
@@ -548,37 +540,20 @@ export const exportValidationMetrics = async (format, filter) => {
 };
 
 /**
- * M4 heartbeat while a mapping stage is open. Fire-and-forget: it never retries, never shows
- * an error, and never delays the page. keepalive lets the final "hidden" beat leave even as
- * the page is closing.
+ * REQ-407 / T6 teacher heartbeat: `page` is 'team_results' (with `teamCode`) or 'overview';
+ * `sessionId` identifies this visit; `event` is 'beat' or 'end'; `active` = tab visible and recent
+ * activity. Never throws and never delays the page; keepalive lets the final beat leave while the
+ * page closes.
  */
-export const sendStageHeartbeat = async (teamCode, stage, state) => {
-    try {
-        await fetchWithSession(`${API_BASE_URL}/synctrace/validation/stage-heartbeat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ teamCode, stage, state }),
-            keepalive: true,
-        });
-    } catch {
-        // Metrics must never affect the mapping page.
-    }
-};
-
-/**
- * REQ-407 teacher review session: `event` is 'beat' (with idleMs since the last interaction) or
- * 'end' (with a reason: left, team_switch, export, idle). Never throws and never delays the page;
- * keepalive lets the final beat leave while the page closes.
- */
-export const sendReviewHeartbeat = async (teamCode, event, { idleMs = 0, reason } = {}) => {
+export const sendReviewHeartbeat = async ({ page, teamCode, sessionId, event, active }) => {
     try {
         await fetchWithSession(`${API_BASE_URL}/synctrace/validation/review-heartbeat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ teamCode, event, idleMs: Math.round(idleMs), reason }),
+            body: JSON.stringify({ page, teamCode, sessionId, event, active }),
             keepalive: true,
         });
     } catch {
-        // Metrics must never affect the results page.
+        // Metrics must never affect the page.
     }
 };

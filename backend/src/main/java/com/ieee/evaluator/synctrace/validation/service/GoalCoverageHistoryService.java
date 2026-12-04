@@ -5,6 +5,7 @@ import com.ieee.evaluator.synctrace.model.TraceComponent.DocType;
 import com.ieee.evaluator.synctrace.repository.ContinuityFindingRepository;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
+import com.ieee.evaluator.synctrace.repository.SmartGoalRepository;
 import com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion;
 import com.ieee.evaluator.synctrace.validation.repository.GoalCoverageVersionRepository;
 import com.ieee.evaluator.synctrace.validation.service.MeasurableTargetsCalculator.GoalCoverage;
@@ -18,7 +19,10 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +40,12 @@ public class GoalCoverageHistoryService {
 
     private ContinuityFindingRepository findingRepository;
     private FindingReviewService reviewService;
+    private SmartGoalRepository goalRepository;
+
+    @Autowired(required = false)
+    void setSmartGoalRepository(SmartGoalRepository goalRepository) {
+        this.goalRepository = goalRepository;
+    }
 
     @Autowired(required = false)
     void setFindingRepository(ContinuityFindingRepository findingRepository) {
@@ -70,6 +80,8 @@ public class GoalCoverageHistoryService {
         Map<String, Integer> byStage = GoalCoverage.coveredByStage(clusters, stages, openFindings);
 
         GoalCoverageVersion previous = repository.findTopByTeamIdIgnoreCaseOrderByVersionDescIdDesc(team).orElse(null);
+        GoalCoverageVersion first = previous == null ? null
+            : repository.findTopByTeamIdIgnoreCaseOrderByVersionAscIdAsc(team).orElse(previous);
         GoalCoverageVersion version = new GoalCoverageVersion();
         version.setTeamId(team);
         version.setVersion(previous == null ? 1 : previous.getVersion() + 1);
@@ -81,6 +93,8 @@ public class GoalCoverageHistoryService {
         version.setFullyCoveredGoals(coverage.fullyCoveredGoals());
         version.setPartialGoals(coverage.partialGoals());
         version.setUnmappedGoals(coverage.unmappedGoals());
+        version.setGoalsCompleteOnV1Stages(first == null ? coverage.fullyCoveredGoals()
+            : GoalCoverage.of(clusters, v1Stages(first), openFindings).fullyCoveredGoals());
         version.setStageCoverage(GoalCoverageVersion.formatStages(byStage));
         version.setMappingHash(mappingHash(clusters));
         version.setStatus(GoalCoverageVersion.label(previous == null ? null : previous.stageCoverageMap(), byStage));
@@ -124,6 +138,55 @@ public class GoalCoverageHistoryService {
     public String currentMappingHash(String teamId) {
         if (teamId == null || teamId.isBlank()) return null;
         return mappingHash(clusterService.clustersForTeam(teamId.trim()));
+    }
+
+    /** The stages v1 had started, read from its per-stage coverage. */
+    private static Set<DocType> v1Stages(GoalCoverageVersion v1) {
+        Set<DocType> stages = EnumSet.noneOf(DocType.class);
+        for (DocType stage : DocType.values()) {
+            if (v1.stageCoverageMap().containsKey(stage.name())) stages.add(stage);
+        }
+        return stages;
+    }
+
+    /**
+     * The team's v1 (first Analyze version) and v2: the newest later version whose links differ
+     * from v1's, i.e. the latest Analyze run after the team corrected its mapping. A rerun with
+     * v1's links is not a correction. Either may be null.
+     */
+    @Transactional(readOnly = true)
+    public MeasurableTargetsCalculator.TeamCorrection correction(String teamId) {
+        if (teamId == null || teamId.isBlank()) return new MeasurableTargetsCalculator.TeamCorrection(teamId, null, null);
+        String team = teamId.trim();
+        List<GoalCoverageVersion> versions = repository.findByTeamIdIgnoreCaseOrderByVersionAscIdAsc(team);
+        if (versions.isEmpty()) return new MeasurableTargetsCalculator.TeamCorrection(team, null, null);
+        GoalCoverageVersion v1 = versions.get(0);
+        GoalCoverageVersion v2 = null;
+        for (int i = versions.size() - 1; i > 0; i--) {
+            if (isCorrection(v1, versions.get(i))) {
+                v2 = versions.get(i);
+                break;
+            }
+        }
+        return new MeasurableTargetsCalculator.TeamCorrection(team, v1, v2);
+    }
+
+    /** A later version corrects v1 when its links differ (versions saved before the hash existed count as different). */
+    static boolean isCorrection(GoalCoverageVersion v1, GoalCoverageVersion later) {
+        return v1.getMappingHash() == null || later.getMappingHash() == null
+            || !v1.getMappingHash().equals(later.getMappingHash());
+    }
+
+    /** Teams with a coverage version (they have T2 data). */
+    @Transactional(readOnly = true)
+    public Set<String> teamsWithVersions() {
+        return new LinkedHashSet<>(repository.findTeamIds());
+    }
+
+    /** Teams with SMART goals; those without a v1 are "not started" for T2. */
+    @Transactional(readOnly = true)
+    public List<String> teamsWithGoals() {
+        return goalRepository == null ? List.of() : goalRepository.findTeamCodes();
     }
 
     /** A team's versions, oldest first. */

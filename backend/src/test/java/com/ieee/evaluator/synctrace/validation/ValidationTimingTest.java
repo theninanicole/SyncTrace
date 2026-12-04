@@ -63,13 +63,13 @@ class ValidationTimingTest {
         IllegalStateException boom = new IllegalStateException("AI returned garbage");
 
         IllegalStateException thrown = assertThrows(IllegalStateException.class,
-            () -> timing.time(ValidationOperation.RECOMMENDATIONS, ValidationContext.forTeam("T"), () -> {
+            () -> timing.time(ValidationOperation.AUDIT_EXPORT, ValidationContext.forTeam("T"), () -> {
                 throw boom;
             }));
 
         assertSame(boom, thrown);
         ValidationEvent event = recorded();
-        assertEquals("M6", event.getMetricCode());
+        assertEquals("M8", event.getMetricCode());
         assertEquals(ValidationEvent.FAILED, event.getStatus());
         assertTrue(event.getErrorMessage().contains("AI returned garbage"));
         assertNull(event.getItemCount());

@@ -6,6 +6,7 @@ import ToastMessage from '../../../components/common/ToastMessage';
 import { useToast } from '../../../hooks/useToast';
 import { formatDate } from '../../../utils/dashboardUtils';
 import { useGroupOverview, STATUS_META } from '../../hooks/useGroupOverview';
+import { REVIEW_PAGE, useReviewSession } from '../../hooks/useReviewSession';
 import './TraceabilityMappingPage.css';
 import './OverviewPage.css';
 
@@ -19,6 +20,8 @@ const FILTERS = [
 function OverviewPage({ onOpenGroup }) {
   const { toast, showToast, hideToast } = useToast();
   const { groups, loading } = useGroupOverview(showToast);
+  // T6: Overview time is recorded on its own; it covers every team, so no team is given it.
+  useReviewSession(REVIEW_PAGE.OVERVIEW);
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState('all');
 

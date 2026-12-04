@@ -4,6 +4,8 @@ import com.ieee.evaluator.model.TeamRepository;
 import com.ieee.evaluator.service.SubmissionSyncService;
 import com.ieee.evaluator.synctrace.service.SyncTraceAccessGuard;
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
+import com.ieee.evaluator.synctrace.validation.model.OverviewSession;
+import com.ieee.evaluator.synctrace.validation.model.ReviewSession;
 import com.ieee.evaluator.synctrace.validation.model.ValidationSession;
 import com.ieee.evaluator.synctrace.validation.repository.ValidationSessionRepository;
 import com.ieee.evaluator.synctrace.validation.service.*;
@@ -38,7 +40,6 @@ public class ValidationMetricsController {
         MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 
     private final SyncTraceAccessGuard accessGuard;
-    private final ValidationSummaryService summaryService;
     private final ValidationExportService exportService;
     private final ValidationSessionRepository sessionRepository;
     private final ValidationRecorder recorder;
@@ -46,13 +47,12 @@ public class ValidationMetricsController {
     private final SubmissionSyncService submissionSyncService;
     private final MeasurableTargetsService targetsService;
 
-    public ValidationMetricsController(SyncTraceAccessGuard accessGuard, ValidationSummaryService summaryService,
+    public ValidationMetricsController(SyncTraceAccessGuard accessGuard,
             ValidationExportService exportService, ValidationSessionRepository sessionRepository,
             ValidationRecorder recorder, ValidationProperties properties,
             SubmissionSyncService submissionSyncService, MeasurableTargetsService targetsService) {
         this.targetsService = targetsService;
         this.accessGuard = accessGuard;
-        this.summaryService = summaryService;
         this.exportService = exportService;
         this.sessionRepository = sessionRepository;
         this.recorder = recorder;
@@ -86,10 +86,7 @@ public class ValidationMetricsController {
     @GetMapping(DEV + "/targets")
     public ResponseEntity<?> targets() {
         accessGuard.requireDeveloper();
-        return ResponseEntity.ok(Map.of(
-            "targets", properties.targets(),
-            "heartbeatIntervalMs", properties.heartbeatIntervalMs(),
-            "idleGapMs", properties.idleGapMs()));
+        return ResponseEntity.ok(Map.of("targets", properties.targets()));
     }
 
     @GetMapping(DEV + "/teams")
@@ -105,8 +102,9 @@ public class ValidationMetricsController {
         } catch (Exception e) {
             log.warn("Class roster unavailable for the validation team list: {}", e.getMessage());
         }
-        for (TeamValidationSummary summary : summaryService.summarize(ValidationFilter.allTime(List.of()))) {
-            teams.putIfAbsent(ValidationFilter.key(summary.teamId()), summary.teamId());
+        // Plus every team with measurable-target data (roster or not).
+        for (TeamTargets team : targetsService.summarize(ValidationFilter.allTime(List.of())).teams()) {
+            teams.putIfAbsent(ValidationFilter.key(team.teamId()), team.teamId());
         }
         return ResponseEntity.ok(new ArrayList<>(teams.values()));
     }
@@ -199,46 +197,38 @@ public class ValidationMetricsController {
         return ResponseEntity.noContent().build();
     }
 
-    // ── M4 heartbeat (students and teachers; scoped to the caller's team) ────
-
-    @PostMapping(RECORD + "/stage-heartbeat")
-    public ResponseEntity<?> stageHeartbeat(@RequestBody Map<String, Object> payload) {
-        String teamCode = accessGuard.resolveEffectiveTeamCode(text(payload.get("teamCode")));
-        if (teamCode == null || teamCode.isBlank()) throw new IllegalArgumentException("teamCode is required");
-        String stageCode = StageKeys.toCode(text(payload.get("stage")));
-        if (stageCode == null) throw new IllegalArgumentException("Unknown mapping stage.");
-        boolean visible = !"hidden".equalsIgnoreCase(text(payload.get("state")));
-        recorder.heartbeat(teamCode, stageCode, visible);
-        return ResponseEntity.noContent().build();
-    }
-
     // ── T6 teacher review sessions (REQ-407; teachers only, through the team-scope guard) ──
 
     /**
-     * The teacher's Traceability Results page for a team reports it is open ({@code event: beat},
-     * with {@code idleMs} since the last interaction) or that the review ended ({@code event: end},
-     * {@code reason}: left, team_switch, export or idle).
+     * A beat from a teacher's page: {@code page} is {@code team_results} (a team's results page,
+     * opened from the Overview; needs {@code teamCode}) or {@code overview}; {@code sessionId} is
+     * the id the page picked when it opened; {@code active} = tab visible and activity in the last
+     * idle threshold; {@code event: end} = the page closed. Beats without a page or session id
+     * (pages from before T6 was tagged, or the standalone Traceability Results page) are not recorded.
      */
     @PostMapping(RECORD + "/review-heartbeat")
     public ResponseEntity<?> reviewHeartbeat(@RequestBody Map<String, Object> payload) {
         accessGuard.requireTeacher();
-        String teamCode = accessGuard.resolveEffectiveTeamCode(text(payload.get("teamCode")));
-        if (teamCode == null || teamCode.isBlank()) throw new IllegalArgumentException("teamCode is required");
+        String page = text(payload.get("page"));
+        String clientSessionId = text(payload.get("sessionId"));
+        if (clientSessionId != null && clientSessionId.length() > 64) clientSessionId = clientSessionId.substring(0, 64);
+        String teamCode = null;
+        if (ReviewSession.TEAM_RESULTS.equals(page)) {
+            teamCode = accessGuard.resolveEffectiveTeamCode(text(payload.get("teamCode")));
+            if (teamCode == null || teamCode.isBlank()) throw new IllegalArgumentException("teamCode is required");
+        }
         // Sessions are keyed by user id, never by email (exports must not carry emails); a token
         // without one is not recorded.
         String teacherId = accessGuard.currentUserId();
-        long idleMs = 0;
-        Object idle = payload.get("idleMs");
-        if (idle instanceof Number n) idleMs = Math.max(0, n.longValue());
+        boolean active = !Boolean.FALSE.equals(payload.get("active"));
         boolean end = "end".equalsIgnoreCase(text(payload.get("event")));
-        if (teacherId != null && end) {
-            recorder.reviewEnded(teamCode, teacherId, text(payload.get("reason")), idleMs);
-        } else if (teacherId != null) {
-            recorder.reviewHeartbeat(teamCode, teacherId, idleMs);
+        if (teacherId != null && clientSessionId != null
+                && (ReviewSession.TEAM_RESULTS.equals(page) || OverviewSession.PAGE.equals(page))) {
+            recorder.reviewBeat(page, teamCode, teacherId, clientSessionId, active, end);
         }
         return ResponseEntity.ok(Map.of(
             "heartbeatIntervalMs", properties.review().heartbeatIntervalMs(),
-            "idleCutoffMs", properties.review().idleCutoffMs()));
+            "idleThresholdMs", properties.review().idleThresholdMs()));
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
