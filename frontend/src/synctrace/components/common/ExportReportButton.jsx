@@ -8,7 +8,7 @@ const FORMAT_OPTIONS = [
   { value: 'pdf', label: 'PDF', description: 'Formatted document, ready to share or print.' },
 ];
 
-/** @param onExported called after a successful export (ends the teacher's review session, REQ-407) */
+/** @param onExported called after a successful export */
 function ExportReportButton({ showToast, teamCode, className = 'btn btn--primary', disabled = false, onExported }) {
   const [isOpen, setIsOpen] = useState(false);
   const [format, setFormat] = useState('json');

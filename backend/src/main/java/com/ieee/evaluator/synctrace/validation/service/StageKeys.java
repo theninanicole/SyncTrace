@@ -4,10 +4,10 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
-/** Maps the mapping-workspace stage keys (PROPOSAL_SRS …) to the M4 stage codes (proposal_srs …). */
+/** Maps the mapping-workspace stage keys (PROPOSAL_SRS …) to the stage codes (proposal_srs …). */
 public final class StageKeys {
 
-    /** Mapping stage key → M4 stage code, in workflow order. */
+    /** Mapping stage key → stage code, in workflow order. */
     public static final Map<String, String> CODES;
     static {
         Map<String, String> codes = new LinkedHashMap<>();
@@ -22,7 +22,7 @@ public final class StageKeys {
     private StageKeys() {
     }
 
-    /** @return the M4 stage code, or null when the key is not one of the five stages */
+    /** @return the stage code, or null when the key is not one of the five stages */
     public static String toCode(String stageKey) {
         if (stageKey == null) return null;
         String key = stageKey.trim().toUpperCase(Locale.ROOT);
@@ -32,7 +32,7 @@ public final class StageKeys {
         return CODES.containsValue(code) ? code : null;
     }
 
-    /** @return the mapping stage key (PROPOSAL_SRS …) for an M4 stage code */
+    /** @return the mapping stage key (PROPOSAL_SRS …) for an stage code */
     public static String toKey(String stageCode) {
         if (stageCode == null) return null;
         for (Map.Entry<String, String> entry : CODES.entrySet()) {

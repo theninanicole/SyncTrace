@@ -78,9 +78,7 @@ class ValidationMetricsEndToEndTest {
     @Autowired EvaluationHistoryRepository historyRepository;
     @Autowired MappingSuggestionRepository suggestionRepository;
     @Autowired ValidationEventRepository eventRepository;
-    @Autowired StageSessionRepository stageSessionRepository;
     @Autowired AnalysisCoverageRepository coverageRepository;
-    @Autowired TeamSummaryRowRepository summaryRowRepository;
 
     static OpenAiProvider fakeAi() {
         OpenAiProvider ai = mock(OpenAiProvider.class);
@@ -217,10 +215,8 @@ class ValidationMetricsEndToEndTest {
         Long repositoryId = ((GitHubRepositoryLink) linked.get("repository")).getId();
         body(request(() -> gitHubController.ingestLinkedRepository(repositoryId, Map.of("teamCode", team, "sessionId", "e2e-ingest"))));
 
-        // 4. Map Proposal → SRS: open the stage, take AI suggestions (accept, edit, reject), save.
-        request(() -> metricsController.stageHeartbeat(Map.of("teamCode", team, "stage", "PROPOSAL_SRS", "state", "visible")));
+        // 4. Map Proposal → SRS: take AI suggestions (accept, edit, reject), save.
         Thread.sleep(1_000);
-        request(() -> metricsController.stageHeartbeat(Map.of("teamCode", team, "stage", "PROPOSAL_SRS", "state", "visible")));
         MappingSuggestionService.GenerationResult generated = (MappingSuggestionService.GenerationResult)
             request(() -> suggestionController.generate(Map.of("teamCode", team, "stage", "PROPOSAL_SRS", "sessionId", "e2e-suggest")))
                 .getBody();
@@ -232,10 +228,9 @@ class ValidationMetricsEndToEndTest {
             List.of(suggestions.get(1).getTargetComponentId(), suggestions.get(2).getTargetComponentId())), team));
         request(() -> suggestionController.decide(suggestions.get(2).getId(),
             new MappingSuggestionService.Decision("REJECT", null), team));
-        request(() -> metricsController.stageHeartbeat(Map.of("teamCode", team, "stage", "PROPOSAL_SRS", "state", "visible")));
         body(request(() -> stagedController.sync(Map.of("teamCode", team, "stage", "PROPOSAL_SRS"))));
 
-        // 5. Run continuity analysis: both steps share one run id (M6), coverage snapshot (M7).
+        // 5. Run continuity analysis: both steps share one run id; coverage snapshot (M7).
         String runId = UUID.randomUUID().toString();
         body(request(() -> continuityController.detectContinuityGaps(Map.of("teamCode", team, "analysisRunId", runId))));
         body(request(() -> continuityController.generateRecommendations(Map.of(
@@ -252,19 +247,11 @@ class ValidationMetricsEndToEndTest {
         Map<String, Long> byOperation = new TreeMap<>();
         events.forEach(e -> byOperation.merge(e.getOperation() + "/" + e.getStatus(), 1L, Long::sum));
         assertEquals(Map.of(
-            "AUDIT_EXPORT/success", 2L, "COMPONENT_RETRIEVAL/success", 1L, "GAP_DETECTION/success", 1L,
-            "GOAL_EXTRACTION/success", 1L, "RECOMMENDATIONS/success", 1L, "REPO_INGESTION/success", 1L), byOperation);
+            "AUDIT_EXPORT/success", 2L, "COMPONENT_RETRIEVAL/success", 1L,
+            "GOAL_EXTRACTION/success", 1L, "REPO_INGESTION/success", 1L), byOperation);
         assertTrue(events.stream().allMatch(e -> "uuid-e2e-student".equals(e.getUserId())));
         assertEquals(repositoryId, events.stream().filter(e -> e.getMetricCode().equals("M3"))
             .findFirst().orElseThrow().getRepositoryId());
-
-        List<StageSession> sessions = stageSessionRepository.findByTeamIdIgnoreCaseOrderByStartedAtAscIdAsc(team);
-        assertEquals(1, sessions.size());
-        StageSession stage = sessions.get(0);
-        assertNotNull(stage.getFinalizedAt());
-        assertTrue(stage.getActiveMs() > 0 && stage.getActiveMs() <= stage.getWallClockMs());
-        assertEquals(3, stage.getLinksSaved()); // 1 accepted + 2 from the edit
-        assertEquals("uuid-e2e-student", stage.getFinalizedBy());
 
         Map<MappingSuggestion.Status, Long> decisions = new EnumMap<>(MappingSuggestion.Status.class);
         suggestionRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(team)
@@ -276,9 +263,6 @@ class ValidationMetricsEndToEndTest {
         assertEquals(1, coverage.size());
         assertEquals(runId, coverage.get(0).getAnalysisRunId());
         assertEquals(coverage.get(0).getGapsDetected(), coverage.get(0).getGapsWithBoth());
-
-        assertFalse(summaryRowRepository.findAll().stream()
-            .noneMatch(row -> row.getKey().getTeamId().equalsIgnoreCase(team)), "validation_team_summary refreshed");
 
         // 7. Teacher: mark the session, read the page data, export CSV (zip) and Excel.
         signIn("TEACHER", null, "uuid-e2e-teacher");

@@ -2,6 +2,7 @@ package com.ieee.evaluator.synctrace.validation.service;
 
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
 import com.ieee.evaluator.synctrace.validation.model.AnalysisCoverage;
+import com.ieee.evaluator.synctrace.validation.model.OverviewSession;
 import com.ieee.evaluator.synctrace.validation.model.ReviewSession;
 import com.ieee.evaluator.synctrace.validation.model.ValidationEvent;
 import org.junit.jupiter.api.Test;
@@ -93,30 +94,107 @@ class MeasurableTargetsCalculatorTest {
         assertEquals(2, t7.getBreakdown().get(1).getCount());
     }
 
-    @Test
-    void reviewSessionsUseFinishedSessionsAndCountOpenOnesAsInProgress() {
-        ReviewSession short1 = session(T0, 6), long1 = session(T0.plusSeconds(3600), 14);
-        ReviewSession open = new ReviewSession();
-        open.setStartedAt(T0.plusSeconds(7200));
-        open.setLastActivityAt(T0.plusSeconds(7260));
-        open.setLastHeartbeatAt(T0.plusSeconds(7260));
+    // ── Review time (T6) ────────────────────────────────────────────────────
 
-        TargetSummary t6 = calculator.reviewSessions(List.of(short1, long1, open), T0.plusSeconds(7290));
+    @Test
+    void sessionsWithinTheReviewGapFormOneReview() {
+        // Team page 5 min, back to the Overview, team page again 20 min later: one review.
+        ReviewSession first = session("t1", "TEAM-A", 0, 6, 5);
+        ReviewSession second = session("t1", "TEAM-A", 26, 31, 4);
+        // 40 minutes after that: a new review.
+        ReviewSession third = session("t1", "TEAM-A", 71, 74, 3);
+        // Another teacher on the same team: a separate review.
+        ReviewSession other = session("t2", "TEAM-A", 1, 3, 2);
+
+        List<MeasurableTargetsCalculator.Review> reviews = MeasurableTargetsCalculator.reviews(
+            List.of(third, other, second, first), T0.plusSeconds(86_400), ValidationProperties.defaults().review());
+
+        assertEquals(List.of(9 * 60_000L, 2 * 60_000L, 3 * 60_000L),
+            reviews.stream().map(MeasurableTargetsCalculator.Review::activeMs).toList());
+        assertEquals(2, reviews.get(0).sessions());
+    }
+
+    @Test
+    void metIsDecidedByTheAverageReviewTime() {
+        // 6 + 14 min: average 10 min is within the limit, though one review is over it.
+        TargetSummary t6 = calculator.reviewSessions(List.of(
+            session("t1", "TEAM-A", 0, 6, 6), session("t1", "TEAM-A", 60, 74, 14)), List.of(), false, T0.plusSeconds(86_400));
 
         assertEquals(2, t6.getCount());
-        assertEquals(14 * 60_000, t6.getLatestMs());
-        assertEquals(10 * 60_000, t6.getAverageMs());
+        assertEquals(14 * 60_000L, t6.getLatestMs());
+        assertEquals(10 * 60_000L, t6.getAverageMs());
+        assertEquals(14 * 60_000L, t6.getMaxMs());
         assertEquals(1, t6.getOverLimit());
-        assertEquals(Boolean.FALSE, t6.getTargetMet());
+        assertEquals(Boolean.TRUE, t6.getTargetMet());
+        assertNull(t6.getPctWithinTarget());
+
+        TargetSummary over = calculator.reviewSessions(List.of(
+            session("t1", "TEAM-A", 0, 12, 11)), List.of(), false, T0.plusSeconds(86_400));
+        assertEquals(Boolean.FALSE, over.getTargetMet());
+    }
+
+    @Test
+    void untaggedSessionsAreExcludedAndCounted() {
+        ReviewSession legacy = session("t1", "TEAM-A", 0, 36, 0);
+        legacy.setPage(null);
+        legacy.setActiveMs(null);
+
+        TargetSummary t6 = calculator.reviewSessions(List.of(legacy, session("t1", "TEAM-A", 60, 64, 4)),
+            List.of(), false, T0.plusSeconds(86_400));
+
+        assertEquals(1, t6.getCount());
+        assertEquals(4 * 60_000L, t6.getMaxMs());
+        assertEquals(1, t6.getDetails().get("untaggedExcluded"));
+    }
+
+    @Test
+    void aReviewStillBeatingIsInProgress() {
+        ReviewSession done = session("t1", "TEAM-A", 0, 5, 5);
+        ReviewSession live = session("t1", "TEAM-B", 100, 104, 4);
+        live.setEndedAt(null);
+
+        TargetSummary t6 = calculator.reviewSessions(List.of(done, live), List.of(), false, T0.plusSeconds(104 * 60 + 20));
+
+        assertEquals(1, t6.getCount());
         assertEquals(1, t6.getDetails().get("inProgress"));
     }
 
-    private static ReviewSession session(Instant start, int minutes) {
+    @Test
+    void pooledT6NeedsTheMinimumTeamsAndShowsOverviewTime() {
+        OverviewSession visit = new OverviewSession();
+        visit.setActiveMs(90_000L);
+        Instant later = T0.plusSeconds(86_400);
+        List<ReviewSession> twoTeams = List.of(session("t1", "TEAM-A", 0, 5, 5), session("t1", "TEAM-B", 10, 14, 4));
+
+        TargetSummary notYet = calculator.reviewSessions(twoTeams, List.of(visit, new OverviewSession()), true, later);
+        assertNull(notYet.getTargetMet());
+        assertEquals(true, notYet.getDetails().get("notYetMeasurable"));
+        assertEquals(3, notYet.getDetails().get("minTeams"));
+        assertEquals(90_000L, notYet.getDetails().get("overviewMs"));
+        assertEquals(45_000L, notYet.getDetails().get("overviewAverageMs"));
+        assertEquals(2, notYet.getDetails().get("overviewSessions"));
+        // Overview time is not added to any review.
+        assertEquals(Math.round(4.5 * 60_000), notYet.getAverageMs());
+
+        List<ReviewSession> threeTeams = new java.util.ArrayList<>(twoTeams);
+        threeTeams.add(session("t1", "TEAM-C", 20, 23, 3));
+        TargetSummary measured = calculator.reviewSessions(threeTeams, List.of(), true, later);
+        assertEquals(Boolean.TRUE, measured.getTargetMet());
+        assertNull(measured.getDetails().get("notYetMeasurable"));
+    }
+
+    /** A finished, tagged session from minute {@code start} to {@code end} with {@code activeMin} active. */
+    private ReviewSession session(String teacher, String team, int start, int end, int activeMin) {
         ReviewSession s = new ReviewSession();
-        s.setStartedAt(start);
-        s.setLastActivityAt(start.plusSeconds(60L * minutes));
-        s.setLastHeartbeatAt(start.plusSeconds(60L * minutes));
-        s.end(start.plusSeconds(60L * minutes), ReviewSession.LEFT);
+        s.setId(nextId++);
+        s.setTeacherUserId(teacher);
+        s.setTeamId(team);
+        s.setPage(ReviewSession.TEAM_RESULTS);
+        s.setStartedAt(T0.plusSeconds(60L * start));
+        s.setLastActivityAt(T0.plusSeconds(60L * end));
+        s.setLastHeartbeatAt(T0.plusSeconds(60L * end));
+        s.setActiveMs(60_000L * activeMin);
+        s.end(T0.plusSeconds(60L * end), ReviewSession.LEFT);
         return s;
     }
 
@@ -191,11 +269,8 @@ class MeasurableTargetsCalculatorTest {
         assertEquals(1, coverage.partialGoals());
         assertEquals(1, coverage.unmappedGoals());
 
-        TargetSummary t2 = calculator.goalCoverage(coverage);
-        assertEquals(MeasurableTargetsCalculator.T2, t2.getCode());
-        assertEquals(50.0, t2.getValuePct());
-        assertEquals(90.0, t2.getTarget());
-        assertEquals(Boolean.FALSE, t2.getTargetMet());
+        // Goal-based: only G1 is complete in both stages = 1 ÷ 3 (3 of 6 cells would be 50 %).
+        assertEquals(33.3, coverage.pct());
     }
 
     @Test
@@ -251,15 +326,13 @@ class MeasurableTargetsCalculatorTest {
     }
 
     @Test
-    void goalCoverageMeetsTheTargetAtNinetyPercentAndHasNoDataWithoutAMatrix() {
+    void goalCoverageIsCoveredOverTotalCellsAndNullWithoutAMatrix() {
         var SRS = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SRS;
         var full = MeasurableTargetsCalculator.GoalCoverage.of(List.of(row(1, SRS), row(2, SRS)), java.util.EnumSet.of(SRS));
-        assertEquals(Boolean.TRUE, calculator.goalCoverage(full).getTargetMet());
-        assertNull(calculator.goalCoverage(MeasurableTargetsCalculator.GoalCoverage.NONE).getTargetMet());
-
-        // Pooled teams add up their cells.
-        var pooled = full.plus(MeasurableTargetsCalculator.GoalCoverage.of(List.of(row(3)), java.util.EnumSet.of(SRS)));
-        assertEquals(66.7, calculator.goalCoverage(pooled).getValuePct());
+        assertEquals(100.0, full.pct());
+        assertNull(MeasurableTargetsCalculator.GoalCoverage.NONE.pct());
+        var withUnmapped = full.plus(MeasurableTargetsCalculator.GoalCoverage.of(List.of(row(3)), java.util.EnumSet.of(SRS)));
+        assertEquals(66.7, withUnmapped.pct());
     }
 
     @Test
@@ -268,39 +341,24 @@ class MeasurableTargetsCalculatorTest {
         var notStarted = MeasurableTargetsCalculator.GoalCoverage.of(List.of(row(1), row(2), row(3)),
             java.util.EnumSet.noneOf(com.ieee.evaluator.synctrace.model.TraceComponent.DocType.class));
         assertEquals(MeasurableTargetsCalculator.GoalCoverage.NONE, notStarted);
-        assertNull(calculator.goalCoverage(notStarted).getTargetMet());
+        assertNull(notStarted.pct());
 
         // Pooled with a started team, only the started team's goals and cells count.
         var started = MeasurableTargetsCalculator.GoalCoverage.of(List.of(row(4, SRS), row(5)), java.util.EnumSet.of(SRS));
         var pooled = started.plus(notStarted);
         assertEquals(2, pooled.goals());
         assertEquals(1, pooled.unmappedGoals());
-        assertEquals(50.0, calculator.goalCoverage(pooled).getValuePct());
+        assertEquals(50.0, pooled.pct());
     }
 
     @Test
     void goalCoverageIsListedSecond() {
         List<TargetSummary> targets = calculator.withGoalCoverage(List.of(
-            calculator.runTimes(List.of()), calculator.suggestions(List.of())), MeasurableTargetsCalculator.CoverageHistory.NONE);
+            calculator.runTimes(List.of()), calculator.suggestions(List.of())), List.of(), false);
         assertEquals(List.of("T1", "T2", "T3"), targets.stream().map(TargetSummary::getCode).toList());
     }
 
     // ── T2 version history ──────────────────────────────────────────────────
-
-    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion version(
-            int number, String status, int covered, int total, String stages) {
-        var v = new com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion();
-        v.setTeamId("TEAM-A");
-        v.setVersion(number);
-        v.setStatus(status);
-        v.setGoals(5);
-        v.setActiveStages(total / 5);
-        v.setCoveredCells(covered);
-        v.setTotalCells(total);
-        v.setStageCoverage(stages);
-        v.setCreatedAt(T0.plusSeconds(60L * number));
-        return v;
-    }
 
     @Test
     void versionsAreLabelledAgainstThePreviousVersionsStages() {
@@ -320,87 +378,139 @@ class MeasurableTargetsCalculatorTest {
         assertEquals("WORSENED", label.apply("SRS=5;SDD=1", "SRS=5"));
     }
 
-    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion version(
-            int number, String status, int covered, int total, String stages, String hash) {
-        var v = version(number, status, covered, total, stages);
-        v.setMappingHash(hash);
+    // ── T2 after correction: v1 (first Analyze) and v2 (Finish correction) ───
+
+    /** {@code complete} = goals fully covered in every stage started. */
+    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion v1(
+            String team, int goals, int complete, String stages) {
+        var v = new com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion();
+        v.setTeamId(team);
+        v.setVersion(1);
+        v.setStatus("INITIAL");
+        v.setGoals(goals);
+        var byStage = com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion.parseStages(stages);
+        v.setActiveStages(byStage.size());
+        v.setCoveredCells(byStage.values().stream().mapToInt(Integer::intValue).sum());
+        v.setTotalCells(goals * byStage.size());
+        v.setFullyCoveredGoals(complete);
+        v.setStageCoverage(stages);
+        v.setCreatedAt(T0);
         return v;
     }
 
-    @Test
-    void aTeamWithOnlyItsFirstVersionHasNoScore() {
-        var initialOnly = MeasurableTargetsCalculator.CoverageHistory.of(
-            List.of(version(1, "INITIAL", 5, 5, "SRS=5", "h1")), "h1");
-        TargetSummary t2 = calculator.goalCoverage(initialOnly);
-        assertNull(t2.getValuePct(), "no score until the mapping is updated and analyzed");
-        assertNull(t2.getTargetMet());
-        assertEquals(1, t2.getDetails().get("versions"));
-        assertEquals(0, t2.getDetails().get("correctedTeams"));
-        assertEquals(1, t2.getDetails().get("uncorrectedTeams"));
-        assertEquals(0, t2.getDetails().get("awaitingAnalysisTeams"));
-        assertEquals(1, ((List<?>) t2.getDetails().get("history")).size());
+    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion v2(
+            String team, int goals, int complete, String stages) {
+        return v2(team, goals, complete, complete, stages);
+    }
+
+    /** {@code completeOnV1Stages} = goals fully covered in every stage v1 had started. */
+    private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion v2(
+            String team, int goals, int complete, int completeOnV1Stages, String stages) {
+        var s = new com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion();
+        s.setTeamId(team);
+        s.setVersion(2);
+        s.setStatus("IMPROVED");
+        s.setGoals(goals);
+        var byStage = com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion.parseStages(stages);
+        s.setActiveStages(byStage.size());
+        s.setCoveredCells(byStage.values().stream().mapToInt(Integer::intValue).sum());
+        s.setTotalCells(goals * byStage.size());
+        s.setFullyCoveredGoals(complete);
+        s.setGoalsCompleteOnV1Stages(completeOnV1Stages);
+        s.setStageCoverage(stages);
+        s.setCreatedAt(T0.plusSeconds(3600));
+        return s;
+    }
+
+    private static MeasurableTargetsCalculator.TeamCorrection scored(String team, int coveredOf100) {
+        return new MeasurableTargetsCalculator.TeamCorrection(team,
+            v1(team, 100, 50, "SRS=50"), v2(team, 100, coveredOf100, "SRS=" + coveredOf100));
     }
 
     @Test
-    void aMappingChangedSinceTheLastAnalysisHasNoScoreUntilItIsAnalyzed() {
-        var versions = List.of(
-            version(1, "INITIAL", 3, 5, "SRS=3", "h1"),
-            version(2, "IMPROVED", 5, 5, "SRS=5", "h2"));
-        // Links edited after v2: v2 no longer shows the mapping.
-        TargetSummary stale = calculator.goalCoverage(MeasurableTargetsCalculator.CoverageHistory.of(versions, "h3"));
-        assertNull(stale.getValuePct());
-        assertEquals(1, stale.getDetails().get("awaitingAnalysisTeams"));
-        assertEquals(0, stale.getDetails().get("uncorrectedTeams"));
+    void theWorkedExampleComparesV1AndV2OnV1sStages() {
+        // 4 goals; v1 has SRS and SDD started, all 4 covered in SRS but only 2 in SDD:
+        // 2 of 4 goals complete = 50 % (6 of 8 cells would have been 75 %).
+        var first = v1("TEAM-A", 4, 2, "SRS=4;SDD=2");
+        var corrected = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", first, v2("TEAM-A", 4, 4, "SRS=4;SDD=4"));
+        assertEquals(50.0, corrected.v1Pct());
+        assertEquals(1.0, corrected.v2Ratio());
+        assertEquals(100.0, corrected.v2OnV1StagesPct());
 
-        // v1's links edited but not analyzed yet: waiting for analysis, not "not updated".
-        TargetSummary firstEdit = calculator.goalCoverage(MeasurableTargetsCalculator.CoverageHistory.of(
-            List.of(version(1, "INITIAL", 3, 5, "SRS=3", "h1")), "h2"));
-        assertEquals(1, firstEdit.getDetails().get("awaitingAnalysisTeams"));
-
-        // Analyzed: v2 is current, so it is scored.
-        TargetSummary current = calculator.goalCoverage(MeasurableTargetsCalculator.CoverageHistory.of(versions, "h2"));
-        assertEquals(100.0, current.getValuePct());
-        assertEquals(1, current.getDetails().get("correctedTeams"));
+        // The same team also starts STD in v2 with 2 of 4 covered: only 2 goals are complete = 50 %
+        // (10 of 12 cells would have been 83.3 %).
+        var withStd = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", first, v2("TEAM-A", 4, 2, 4, "SRS=4;SDD=4;STD=2"));
+        TargetSummary t2 = calculator.goalCoverage(List.of(withStd), false);
+        assertEquals(50.0, t2.getValuePct());
+        assertEquals(Boolean.FALSE, t2.getTargetMet());
+        var row = (java.util.Map<?, ?>) ((List<?>) t2.getDetails().get("teams")).get(0);
+        assertEquals(3, row.get("activeStages"));
+        assertEquals(2, row.get("fullyCoveredGoals"));
+        assertEquals(50.0, row.get("v1Pct"));
+        assertEquals(100.0, row.get("v2OnV1StagesPct"), "the v1 → v2 line compares v1's stages only");
     }
 
     @Test
-    void aRerunWithTheSameLinksIsNotACorrection() {
-        var rerun = MeasurableTargetsCalculator.CoverageHistory.of(List.of(
-            version(1, "INITIAL", 3, 5, "SRS=3", "h1"),
-            version(2, "SAME", 3, 5, "SRS=3", "h1")));
-        assertEquals(0, calculator.goalCoverage(rerun).getDetails().get("correctedTeams"));
+    void t2IsTheAverageOfScoredTeamsV2Coverage() {
+        TargetSummary t2 = calculator.goalCoverage(List.of(
+            scored("A", 100), scored("B", 92), scored("C", 85),
+            new MeasurableTargetsCalculator.TeamCorrection("D", v1("D", 4, 2, "SRS=2"), null),
+            new MeasurableTargetsCalculator.TeamCorrection("E", null, null)), true);
 
-        // Versions saved before the hash existed: a later version counts as a correction.
-        var legacy = MeasurableTargetsCalculator.CoverageHistory.of(List.of(
-            version(1, "INITIAL", 3, 5, "SRS=3"),
-            version(2, "SAME", 3, 5, "SRS=3")));
-        assertEquals(1, calculator.goalCoverage(legacy).getDetails().get("correctedTeams"));
-    }
-
-    @Test
-    void goalCoverageIsTheLatestVersionComparedToV1OnV1sStages() {
-        var corrected = MeasurableTargetsCalculator.CoverageHistory.of(List.of(
-            version(1, "INITIAL", 3, 5, "SRS=3", "h1"),
-            version(2, "IMPROVED", 5, 5, "SRS=5", "h2"),
-            version(3, "SAME", 6, 10, "SRS=5;SDD=1", "h3"),
-            version(4, "IMPROVED", 9, 10, "SRS=5;SDD=4", "h4")));
-        TargetSummary t2 = calculator.goalCoverage(corrected);
-        assertEquals(90.0, t2.getValuePct());
+        assertEquals(92.3, t2.getValuePct());
         assertEquals(Boolean.TRUE, t2.getTargetMet());
-        assertEquals(60.0, t2.getDetails().get("initialPct"));
-        assertEquals(100.0, t2.getDetails().get("latestOnInitialStagesPct"), "SRS only, as v1 had");
-        assertEquals("IMPROVED", t2.getDetails().get("latestStatus"));
-        assertEquals(4, t2.getDetails().get("versions"));
-        assertEquals(1, t2.getDetails().get("correctedTeams"));
+        assertEquals(3, t2.getCount());
+        assertEquals(3, t2.getDetails().get("scoredTeams"));
+        assertEquals(1, t2.getDetails().get("pendingTeams"));
+        assertEquals(1, t2.getDetails().get("notStartedTeams"));
+        assertEquals(2, t2.getDetails().get("teamsMet"), "information only");
+        assertEquals("Average v2 coverage of scored teams ≥ 90%; at least 3 teams scored", t2.getDetails().get("passRule"));
+        assertNull(t2.getDetails().get("notYetMeasurable"));
+    }
 
-        // Pooled with a team not updated since v1: it adds no cells, only to the team counts.
-        var uncorrected = MeasurableTargetsCalculator.CoverageHistory.of(
-            List.of(version(1, "INITIAL", 0, 5, "SRS=0", "x1")));
-        TargetSummary pooled = calculator.goalCoverage(corrected.plus(uncorrected));
-        assertEquals(90.0, pooled.getValuePct());
-        assertEquals(2, pooled.getDetails().get("teams"));
-        assertEquals(1, pooled.getDetails().get("correctedTeams"));
-        assertEquals(1, pooled.getDetails().get("uncorrectedTeams"));
-        assertFalse(pooled.getDetails().containsKey("history"), "the pooled row has no single history");
+    @Test
+    void aGoalCountsOnlyWhenCompleteInEveryStageStarted() {
+        // 4 goals with SRS, SDD and STD started; G4 is missing STD.
+        // 3 of 4 goals complete = 75 %, although 11 of 12 cells are covered.
+        var team = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", v1("TEAM-A", 4, 0, "SRS=1"),
+            v2("TEAM-A", 4, 3, "SRS=4;SDD=4;STD=3"));
+        assertEquals(0.75, team.v2Ratio());
+        assertEquals(Boolean.FALSE, calculator.goalCoverage(List.of(team), false).getTargetMet());
+    }
+
+    @Test
+    void anOlderVersionWithoutTheV1StageCountShowsNoComparison() {
+        var older = v2("TEAM-A", 4, 4, "SRS=4");
+        older.setGoalsCompleteOnV1Stages(null);
+        var team = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", v1("TEAM-A", 4, 2, "SRS=2"), older);
+        assertNull(team.v2OnV1StagesPct());
+        assertEquals(1.0, team.v2Ratio(), "the score itself doesn't need it");
+    }
+
+    @Test
+    void anAverageOfTeamPercentagesNotPooledGoals() {
+        // A 2-goal team at 100 % and a 10-goal team at 50 %: average 75 %, pooled goals would be 58.3 %.
+        var small = new MeasurableTargetsCalculator.TeamCorrection("A", v1("A", 2, 1, "SRS=1"), v2("A", 2, 2, "SRS=2"));
+        var large = new MeasurableTargetsCalculator.TeamCorrection("B", v1("B", 10, 1, "SRS=1"), v2("B", 10, 5, "SRS=5"));
+        assertEquals(75.0, calculator.goalCoverage(List.of(small, large), false).getValuePct());
+    }
+
+    @Test
+    void fewerThanThreeScoredTeamsIsNotYetMeasurable() {
+        TargetSummary t2 = calculator.goalCoverage(List.of(scored("A", 100), scored("B", 95),
+            new MeasurableTargetsCalculator.TeamCorrection("C", v1("C", 4, 2, "SRS=2"), null)), true);
+        assertEquals(97.5, t2.getValuePct());
+        assertNull(t2.getTargetMet());
+        assertEquals(true, t2.getDetails().get("notYetMeasurable"));
+        assertEquals(3, t2.getDetails().get("minTeams"));
+
+        // A team's own card has no minimum: its v2 decides.
+        assertEquals(Boolean.TRUE, calculator.goalCoverage(List.of(scored("A", 100)), false).getTargetMet());
+        // Pending correction: no score.
+        TargetSummary pending = calculator.goalCoverage(List.of(
+            new MeasurableTargetsCalculator.TeamCorrection("C", v1("C", 4, 2, "SRS=2"), null)), false);
+        assertNull(pending.getValuePct());
+        assertNull(pending.getTargetMet());
+        assertEquals(1, pending.getDetails().get("pendingTeams"));
     }
 }

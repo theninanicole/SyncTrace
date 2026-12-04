@@ -284,9 +284,9 @@ export function calculateTraceabilityMetrics(rows, activeDocTypes) {
     else fullyCoveredGoals++;
   });
 
-  const totalCells = rows.length * activeDocTypes.length;
-  const alignmentPercent = totalCells > 0
-    ? Math.round(((totalCells - missingCells) / totalCells) * 100)
+  // Goal-based, like T2: a goal counts only when it is covered in every active stage.
+  const alignmentPercent = rows.length > 0 && activeDocTypes.length > 0
+    ? Math.round((fullyCoveredGoals / rows.length) * 100)
     : 0;
 
   return {

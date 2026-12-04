@@ -5,7 +5,6 @@ import ComponentDetailModal from '../../synctrace/components/teacher/ComponentDe
 import { useTraceabilityResultsData } from '../../synctrace/hooks/useTraceabilityResultsData';
 import { useAiContinuityAnalysis } from '../../synctrace/hooks/useAiContinuityAnalysis';
 import ExportReportButton from '../../synctrace/components/common/ExportReportButton';
-import CoverageVersionStatus from '../../synctrace/components/common/CoverageVersionStatus';
 import ToastMessage from '../common/ToastMessage';
 import { useToast } from '../../hooks/useToast';
 import '../../synctrace/pages/teacher/SourceCodePage.css';
@@ -19,9 +18,9 @@ function StudentTraceabilityResults({ teamCode }) {
     loading,
     rows,
     metrics,
-    coverageVersions,
     aiIssues,
     analysisStatus,
+    coverageScored,
     setAiFindings,
     setAiRecommendations,
     refresh,
@@ -74,11 +73,15 @@ function StudentTraceabilityResults({ teamCode }) {
         </div>
       ) : (
         <>
+          {/* Until AI Analysis runs on the current mapping, nothing says whether the components
+              realize their goals, so the coverage figures wait for it (same as the teacher view). */}
           <div className="tp-kpi-row student-traceability-kpis">
             <div className="tp-kpi tp-kpi--ok">
-              <div className="tp-kpi__value">{metrics.alignmentPercent}%</div>
+              <div className="tp-kpi__value">{coverageScored ? `${metrics.alignmentPercent}%` : '—'}</div>
               <div className="tp-kpi__label">Alignment</div>
-              <div className="tp-kpi__subtitle">Coverage across goals</div>
+              <div className="tp-kpi__subtitle">
+                {coverageScored ? 'Goals covered in every stage' : 'Run AI Analysis to score the current mapping'}
+              </div>
             </div>
             <div className="tp-kpi">
               <div className="tp-kpi__value">{metrics.unmappedGoals}</div>
@@ -86,17 +89,17 @@ function StudentTraceabilityResults({ teamCode }) {
               <div className="tp-kpi__subtitle">No traceability found</div>
             </div>
             <div className="tp-kpi">
-              <div className="tp-kpi__value">{metrics.partialGoals}</div>
+              <div className="tp-kpi__value">{coverageScored ? metrics.partialGoals : '—'}</div>
               <div className="tp-kpi__label">Partial Goals</div>
               <div className="tp-kpi__subtitle">Some document types mapped</div>
             </div>
             <div className="tp-kpi">
-              <div className="tp-kpi__value">{metrics.missingCells}</div>
+              <div className="tp-kpi__value">{coverageScored ? metrics.missingCells : '—'}</div>
               <div className="tp-kpi__label">Missing Cells</div>
               <div className="tp-kpi__subtitle">Required traceability gaps</div>
             </div>
             <div className="tp-kpi">
-              <div className="tp-kpi__value">{metrics.fullyCoveredGoals}</div>
+              <div className="tp-kpi__value">{coverageScored ? metrics.fullyCoveredGoals : '—'}</div>
               <div className="tp-kpi__label">Fully Covered</div>
               <div className="tp-kpi__subtitle">Goals with all doc types</div>
             </div>
@@ -104,10 +107,9 @@ function StudentTraceabilityResults({ teamCode }) {
 
           <div className="tp-summary student-traceability-summary">
             <div className="tp-summary__text">
-              <CircleAlert size={15} aria-hidden="true" /> {metrics.missingCells} gap{metrics.missingCells !== 1 ? 's' : ''} · {rows.length} goal{rows.length !== 1 ? 's' : ''}
-            </div>
-            <div className="tp-summary__actions">
-              <CoverageVersionStatus versions={coverageVersions} />
+              <CircleAlert size={15} aria-hidden="true" />
+              {' '}{coverageScored ? `${metrics.missingCells} gap${metrics.missingCells !== 1 ? 's' : ''}` : 'Not analyzed'}
+              {' '}· {rows.length} goal{rows.length !== 1 ? 's' : ''}
             </div>
           </div>
 

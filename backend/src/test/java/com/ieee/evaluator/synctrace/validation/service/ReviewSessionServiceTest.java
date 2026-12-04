@@ -1,138 +1,145 @@
 package com.ieee.evaluator.synctrace.validation.service;
 
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
+import com.ieee.evaluator.synctrace.validation.model.HeartbeatSession;
+import com.ieee.evaluator.synctrace.validation.model.OverviewSession;
 import com.ieee.evaluator.synctrace.validation.model.ReviewSession;
+import com.ieee.evaluator.synctrace.validation.repository.OverviewSessionRepository;
 import com.ieee.evaluator.synctrace.validation.repository.ReviewSessionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
-/** T6 review sessions: duration, the 30-minute inactivity cutoff, and how sessions end. */
+/** T6 sessions: active time from heartbeats, hidden and idle time, and when a new session starts. */
 class ReviewSessionServiceTest {
 
     private static final Instant T0 = Instant.parse("2026-11-25T01:00:00Z");
     private static final long MIN = 60_000;
 
-    private final List<ReviewSession> store = new ArrayList<>();
+    private final List<ReviewSession> reviews = new ArrayList<>();
+    private final List<OverviewSession> overviews = new ArrayList<>();
     private ReviewSessionService service;
-    private ValidationProperties.Review settings;
 
     @BeforeEach
     void setUp() {
-        ReviewSessionRepository repository = mock(ReviewSessionRepository.class);
-        when(repository.save(any())).thenAnswer(invocation -> {
-            ReviewSession session = invocation.getArgument(0);
-            if (!store.contains(session)) {
-                session.setId((long) store.size() + 1);
-                store.add(session);
-            }
-            return session;
-        });
-        when(repository.findByTeacherUserIdAndEndedAtIsNullOrderByIdAsc(anyString())).thenAnswer(invocation ->
-            store.stream().filter(s -> s.isOpen() && s.getTeacherUserId().equals(invocation.getArgument(0))).toList());
-        ValidationProperties properties = ValidationProperties.defaults();
-        settings = properties.review();
-        service = new ReviewSessionService(repository, properties);
+        ReviewSessionRepository reviewRepository = mock(ReviewSessionRepository.class);
+        when(reviewRepository.save(any())).thenAnswer(invocation -> store(reviews, invocation.getArgument(0)));
+        when(reviewRepository.findFirstByTeacherUserIdAndClientSessionIdOrderByIdDesc(anyString(), anyString()))
+            .thenAnswer(invocation -> latest(reviews, invocation.getArgument(0), invocation.getArgument(1)));
+        OverviewSessionRepository overviewRepository = mock(OverviewSessionRepository.class);
+        when(overviewRepository.save(any())).thenAnswer(invocation -> store(overviews, invocation.getArgument(0)));
+        when(overviewRepository.findFirstByTeacherUserIdAndClientSessionIdOrderByIdDesc(anyString(), anyString()))
+            .thenAnswer(invocation -> latest(overviews, invocation.getArgument(0), invocation.getArgument(1)));
+        service = new ReviewSessionService(reviewRepository, overviewRepository, ValidationProperties.defaults());
+    }
+
+    private static <S extends HeartbeatSession> S store(List<S> list, S session) {
+        if (!list.contains(session)) {
+            session.setId((long) list.size() + 1);
+            list.add(session);
+        }
+        return session;
+    }
+
+    private static <S extends HeartbeatSession> Optional<S> latest(List<S> list, String teacher, String clientId) {
+        return list.stream()
+            .filter(s -> s.getTeacherUserId().equals(teacher) && clientId.equals(s.getClientSessionId()))
+            .max(Comparator.comparing(HeartbeatSession::getId));
     }
 
     private static Instant at(double minutes) {
         return T0.plusMillis((long) (minutes * MIN));
     }
 
-    /** The page beats once a minute from {@code from} to {@code to}; the teacher last interacted at {@code lastInteraction}. */
-    private void beats(String team, int from, int to, double lastInteraction) {
-        for (int minute = from; minute <= to; minute++) {
-            long idle = (long) (Math.max(0, minute - lastInteraction) * MIN);
-            service.heartbeat(team, "t1", idle, at(minute));
+    /** Active beats every 30 s from {@code from} to {@code to} minutes. */
+    private void beats(String team, double from, double to) {
+        for (double minute = from; minute <= to + 1e-9; minute += 0.5) {
+            service.teamResultsBeat(team, "t1", "page-1", true, false, at(minute));
         }
     }
 
     @Test
-    void leavingThePageEndsTheSessionThen() {
-        beats("TEAM-A", 0, 7, 2);
-        service.end("TEAM-A", "t1", ReviewSession.LEFT, (long) (5.5 * MIN), at(7.5));
+    void activeTimeIsTheTimeBetweenBeats() {
+        beats("TEAM-A", 0, 5);
+        service.teamResultsBeat("TEAM-A", "t1", "page-1", true, true, at(5.25));
 
-        assertEquals(1, store.size());
-        ReviewSession session = store.get(0);
-        assertEquals(ReviewSession.LEFT, session.getEndReason());
-        assertEquals((long) (7.5 * MIN), session.getDurationMs(), "idle under the cutoff still counts");
+        ReviewSession session = reviews.get(0);
+        assertEquals(ReviewSession.TEAM_RESULTS, session.getPage());
+        assertEquals((long) (5.25 * MIN), session.getActiveMs());
+        assertEquals(at(5.25), session.getEndedAt());
+        assertEquals(HeartbeatSession.LEFT, session.getEndReason());
     }
 
     @Test
-    void thirtyMinutesWithoutInteractionEndsAtTheLastInteraction() {
-        beats("TEAM-A", 0, 33, 4);                            // last interaction at minute 4
-        assertTrue(store.get(0).isOpen(), "idle 29 min: still open");
-        service.heartbeat("TEAM-A", "t1", 30 * MIN, at(34));  // cutoff reached
+    void hiddenTimeIsNotCounted() {
+        beats("TEAM-A", 0, 2);
+        service.teamResultsBeat("TEAM-A", "t1", "page-1", false, false, at(2.5)); // tab hidden
+        beats("TEAM-A", 10, 12); // visible again, within the review gap
 
-        ReviewSession session = store.get(0);
-        assertFalse(session.isOpen());
-        assertEquals(ReviewSession.IDLE, session.getEndReason());
-        assertEquals(4 * MIN, session.getDurationMs(), "idle time beyond the last interaction is not counted");
-        assertEquals(1, store.size(), "an idle heartbeat does not start a new session");
-
-        // The teacher comes back: a new session starts at that interaction.
-        service.heartbeat("TEAM-A", "t1", 0, at(50));
-        assertEquals(2, store.size());
-        assertEquals(at(50), store.get(1).getStartedAt());
+        assertEquals(1, reviews.size());
+        assertEquals((long) (4.5 * MIN), reviews.get(0).getActiveMs());
     }
 
     @Test
-    void anIdleEndFromThePageAlsoEndsAtTheLastInteraction() {
-        beats("TEAM-A", 0, 32, 3);
-        service.end("TEAM-A", "t1", ReviewSession.IDLE, 30 * MIN, at(33));
-        assertEquals(3 * MIN, store.get(0).getDurationMs());
+    void idleTimeIsNotCountedWhenTheBeatsStop() {
+        beats("TEAM-A", 0, 3);
+        // No activity for 2 minutes: the page stops beating until the teacher moves again.
+        beats("TEAM-A", 8, 9);
+
+        assertEquals(1, reviews.size());
+        assertEquals(4 * MIN, reviews.get(0).getActiveMs());
     }
 
     @Test
-    void exportingEndsTheSession() {
-        beats("TEAM-A", 0, 5, 5);
-        service.end("TEAM-A", "t1", ReviewSession.EXPORT, 0, at(6));
-        assertEquals(ReviewSession.EXPORT, store.get(0).getEndReason());
-        assertEquals(6 * MIN, store.get(0).getDurationMs());
+    void aBeatAfterTheReviewGapStartsANewSession() {
+        beats("TEAM-A", 0, 1);
+        beats("TEAM-A", 40, 41);
+
+        assertEquals(2, reviews.size());
+        assertEquals(HeartbeatSession.STALE, reviews.get(0).getEndReason());
+        assertEquals(at(1), reviews.get(0).getEndedAt());
+        assertEquals(MIN, reviews.get(0).getActiveMs());
+        assertEquals(MIN, reviews.get(1).getActiveMs());
+        assertTrue(reviews.get(1).isOpen());
     }
 
     @Test
-    void openingAnotherTeamEndsTheFirstTeamsSession() {
-        service.heartbeat("TEAM-A", "t1", 0, at(0));
-        service.heartbeat("TEAM-A", "t1", 0, at(2));
-        service.heartbeat("TEAM-B", "t1", 0, at(2.5));
-
-        assertEquals(2, store.size());
-        assertEquals(ReviewSession.TEAM_SWITCH, store.get(0).getEndReason());
-        assertEquals(2 * MIN, store.get(0).getDurationMs());
-        assertTrue(store.get(1).isOpen());
-        assertEquals("TEAM-B", store.get(1).getTeamId());
+    void anInactiveFirstBeatRecordsNothing() {
+        service.teamResultsBeat("TEAM-A", "t1", "page-1", false, false, at(0));
+        service.teamResultsBeat("TEAM-A", "t1", "page-1", false, true, at(1));
+        assertTrue(reviews.isEmpty());
     }
 
     @Test
-    void aPageThatStopsReportingIsEndedAtItsLastHeartbeat() {
-        beats("TEAM-A", 0, 5, 5);
-        ReviewSession session = store.get(0);
+    void aSessionIdNeverMovesTimeToAnotherTeam() {
+        beats("TEAM-A", 0, 1);
+        service.teamResultsBeat("TEAM-B", "t1", "page-1", true, false, at(1.5));
 
-        assertNull(ReviewSessionService.effectiveDurationMs(session, at(6), settings), "still live");
-        assertEquals(5 * MIN, ReviewSessionService.effectiveDurationMs(session, at(40), settings),
-            "tab closed without saying goodbye: counted up to the last heartbeat");
-
-        // The next heartbeat stores that end.
-        service.heartbeat("TEAM-A", "t1", 0, at(40));
-        assertEquals(ReviewSession.STALE, session.getEndReason());
-        assertEquals(5 * MIN, session.getDurationMs());
+        assertEquals(2, reviews.size());
+        assertEquals(MIN, reviews.get(0).getActiveMs());
+        assertEquals("TEAM-B", reviews.get(1).getTeamId());
+        assertEquals(0L, reviews.get(1).getActiveMs());
     }
 
     @Test
-    void sessionsAreTrackedPerTeacher() {
-        service.heartbeat("TEAM-A", "t1", 0, at(0));
-        service.heartbeat("TEAM-A", "t2", 0, at(1));
-        service.end("TEAM-A", "t1", ReviewSession.LEFT, 0, at(3));
-        assertFalse(store.get(0).isOpen());
-        assertTrue(store.get(1).isOpen());
+    void overviewBeatsAreRecordedApartFromTeams() {
+        service.overviewBeat("t1", "ov-1", true, false, at(0));
+        service.overviewBeat("t1", "ov-1", true, false, at(0.5));
+        service.overviewBeat("t1", "ov-1", true, true, at(0.75));
+
+        assertTrue(reviews.isEmpty());
+        assertEquals(1, overviews.size());
+        assertEquals((long) (0.75 * MIN), overviews.get(0).getActiveMs());
+        assertFalse(overviews.get(0).isOpen());
     }
 }

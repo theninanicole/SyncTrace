@@ -29,7 +29,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class ValidationMetricsAccessTest {
 
-    private ValidationSummaryService summaryService;
     private ValidationExportService exportService;
     private ValidationSessionRepository sessionRepository;
     private ValidationRecorder recorder;
@@ -38,14 +37,12 @@ class ValidationMetricsAccessTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        summaryService = mock(ValidationSummaryService.class);
         exportService = mock(ValidationExportService.class);
         sessionRepository = mock(ValidationSessionRepository.class);
         recorder = mock(ValidationRecorder.class);
         targetsService = mock(MeasurableTargetsService.class);
         when(targetsService.summarize(any(ValidationFilter.class)))
             .thenReturn(new MeasurableTargetsService.Result(List.of(), new TeamTargets("All teams", List.of())));
-        when(summaryService.summarize(any(ValidationFilter.class))).thenReturn(List.of());
         when(exportService.exportZip(any())).thenReturn(new byte[] {80, 75});
         when(exportService.exportExcel(any())).thenReturn(new byte[] {80, 75});
         when(sessionRepository.existsById(anyLong())).thenReturn(true);
@@ -53,7 +50,7 @@ class ValidationMetricsAccessTest {
         SyncTraceAccessGuard guard = new SyncTraceAccessGuard();
         guard.setDeveloperEmails(" Dev@Example.edu , other@example.edu");
         ValidationMetricsController controller = new ValidationMetricsController(guard,
-            summaryService, exportService, sessionRepository, recorder, ValidationProperties.defaults(),
+            exportService, sessionRepository, recorder, ValidationProperties.defaults(),
             mock(SubmissionSyncService.class), targetsService);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
@@ -91,7 +88,6 @@ class ValidationMetricsAccessTest {
 
         verify(exportService, never()).exportZip(any());
         verify(exportService, never()).exportExcel(any());
-        verify(summaryService, never()).summarize(any(ValidationFilter.class));
         verify(targetsService, never()).summarize(any(ValidationFilter.class));
         verify(sessionRepository, never()).save(any());
         verify(sessionRepository, never()).deleteById(any());
@@ -103,9 +99,9 @@ class ValidationMetricsAccessTest {
         assertNoMetricsAccess();
         // REQ-407: review sessions are recorded for teachers only.
         mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"teamCode\":\"TEAM-S\",\"event\":\"beat\",\"idleMs\":0}"))
+                .content("{\"page\":\"team_results\",\"teamCode\":\"TEAM-S\",\"sessionId\":\"s1\",\"event\":\"beat\"}"))
             .andExpect(status().isForbidden());
-        verify(recorder, never()).reviewHeartbeat(any(), any(), anyLong());
+        verify(recorder, never()).reviewBeat(any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -133,35 +129,34 @@ class ValidationMetricsAccessTest {
     }
 
     @Test
-    void aStudentHeartbeatIsForcedOntoTheirOwnTeam() throws Exception {
-        signIn("STUDENT", "TEAM-S");
-        mvc.perform(post("/api/synctrace/validation/stage-heartbeat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"teamCode\":\"SOMEONE-ELSE\",\"stage\":\"SRS_SDD\",\"state\":\"visible\"}"))
-            .andExpect(status().isNoContent());
-        verify(recorder).heartbeat("TEAM-S", "srs_sdd", true);
-    }
-
-    @Test
     void aTeacherReviewHeartbeatAndEndReachTheRecorder() throws Exception {
         signIn("TEACHER", null);
         mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"teamCode\":\"TEAM-A\",\"event\":\"beat\",\"idleMs\":4000}"))
+                .content("{\"page\":\"team_results\",\"teamCode\":\"TEAM-A\",\"sessionId\":\"s1\",\"event\":\"beat\",\"active\":true}"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.idleCutoffMs").value(1800000));
-        verify(recorder).reviewHeartbeat("TEAM-A", "uuid-TEACHER", 4000L);
+            .andExpect(jsonPath("$.heartbeatIntervalMs").value(30000))
+            .andExpect(jsonPath("$.idleThresholdMs").value(120000));
+        verify(recorder).reviewBeat("team_results", "TEAM-A", "uuid-TEACHER", "s1", true, false);
 
         mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"teamCode\":\"TEAM-A\",\"event\":\"end\",\"reason\":\"export\"}"))
+                .content("{\"page\":\"team_results\",\"teamCode\":\"TEAM-A\",\"sessionId\":\"s1\",\"event\":\"end\",\"active\":false}"))
             .andExpect(status().isOk());
-        verify(recorder).reviewEnded("TEAM-A", "uuid-TEACHER", "export", 0L);
+        verify(recorder).reviewBeat("team_results", "TEAM-A", "uuid-TEACHER", "s1", false, true);
+
+        // The Overview page has no team.
+        mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"page\":\"overview\",\"sessionId\":\"o1\",\"event\":\"beat\"}"))
+            .andExpect(status().isOk());
+        verify(recorder).reviewBeat("overview", null, "uuid-TEACHER", "o1", true, false);
     }
 
     @Test
-    void anUnknownStageIsRejected() throws Exception {
+    void untaggedReviewBeatsAreNotRecorded() throws Exception {
         signIn("TEACHER", null);
-        mvc.perform(post("/api/synctrace/validation/stage-heartbeat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"teamCode\":\"TEAM-A\",\"stage\":\"NOPE\"}"))
-            .andExpect(status().isBadRequest());
-        verify(recorder, never()).heartbeat(any(), any(), anyBoolean());
+        // An old page (no page or session id) or the standalone Traceability Results page.
+        mvc.perform(post("/api/synctrace/validation/review-heartbeat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"teamCode\":\"TEAM-A\",\"event\":\"beat\",\"idleMs\":0}"))
+            .andExpect(status().isOk());
+        verify(recorder, never()).reviewBeat(any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 }

@@ -8,6 +8,7 @@ import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalClust
 import com.ieee.evaluator.synctrace.validation.config.ValidationProperties;
 import com.ieee.evaluator.synctrace.validation.model.*;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Predicate;
@@ -18,20 +19,20 @@ import java.util.function.Predicate;
  * <table>
  *   <tr><th>Code</th><th>Target</th><th>Source</th></tr>
  *   <tr><td>T1</td><td>Each retrieval, extraction or preprocessing run ≤ 5 min</td><td>M1 + M2 + M3 events</td></tr>
- *   <tr><td>T2</td><td>SMART Goal coverage ≥ 90 % after user correction</td><td>coverage versions (one per Analyze run)</td></tr>
+ *   <tr><td>T2</td><td>SMART Goal coverage ≥ 90 % after user correction</td><td>v1 (first Analyze version) and v2 (Finish correction snapshot)</td></tr>
  *   <tr><td>T3</td><td>≥ 70 % of reviewed AI-suggested links accepted or edited</td><td>mapping_suggestions</td></tr>
  *   <tr><td>T4</td><td>Gap-detection precision ≥ 85 %</td><td>teacher finding reviews</td></tr>
  *   <tr><td>T5</td><td>100 % of gaps have an explanation and a recommendation</td><td>M7 coverage per run</td></tr>
- *   <tr><td>T6</td><td>Teacher monitoring and review of a group ≤ 10 min</td><td>review sessions</td></tr>
+ *   <tr><td>T6</td><td>Average teacher review of a group ≤ 10 min</td><td>review sessions (team's results page)</td></tr>
  *   <tr><td>T7</td><td>Audit report export ≤ 10 s</td><td>M8 events</td></tr>
  * </table>
  *
  * Timed targets: a run is within target only if it succeeded and took at most the limit; Met
  * means at least {@code required-pct-within-target} % of runs were within (100 % by default, as
  * the targets say "each run"). Rate targets: Met when the rate reaches the target. No data → null.
- * T2 reads the team's coverage versions: a snapshot of the saved matrix after every team-wide
- * Analyze run, by the stage coverage rule the Results page uses ({@link GoalCoverage}). Only
- * teams with a correction (v2 or later) are measured; see {@link CoverageHistory}.
+ * T2 reads each team's v1 (its first Analyze version) and v2 (the newest "Finish correction"
+ * snapshot), both by the stage coverage rule the Results page uses ({@link GoalCoverage});
+ * see {@link TeamCorrection}.
  */
 public final class MeasurableTargetsCalculator {
 
@@ -46,7 +47,20 @@ public final class MeasurableTargetsCalculator {
             List<ReviewSession> reviewSessions,
             List<String> currentGapKeys,
             Predicate<Instant> inWindow,
-            Instant now) {
+            Instant now,
+            /** Overview page visits; only the pooled summary has them (they belong to no team). */
+            List<OverviewSession> overviewSessions,
+            /** All teams pooled: T6 then needs the minimum number of teams with reviews. */
+            boolean pooled) {
+
+        /** One team's data: no Overview time, no minimum-teams rule. */
+        public Data(List<ValidationEvent> events, List<MappingSuggestion> suggestions,
+                List<AnalysisCoverage> analysisCoverage, List<FindingReview> reviews,
+                List<ReviewSession> reviewSessions, List<String> currentGapKeys,
+                Predicate<Instant> inWindow, Instant now) {
+            this(events, suggestions, analysisCoverage, reviews, reviewSessions, currentGapKeys,
+                inWindow, now, List.of(), false);
+        }
     }
 
     private final ValidationProperties properties;
@@ -61,7 +75,7 @@ public final class MeasurableTargetsCalculator {
             suggestions(data.suggestions()),
             precision(data.reviews(), data.currentGapKeys(), data.inWindow()),
             diagnosisCoverage(data.analysisCoverage()),
-            reviewSessions(data.reviewSessions(), data.now()),
+            reviewSessions(data.reviewSessions(), data.overviewSessions(), data.pooled(), data.now()),
             exports(data.events()));
     }
 
@@ -108,22 +122,100 @@ public final class MeasurableTargetsCalculator {
 
     // ── T6 ──────────────────────────────────────────────────────────────────
 
-    TargetSummary reviewSessions(List<ReviewSession> sessions, Instant now) {
-        long limit = properties.targets().reviewMaxMs();
-        List<Run> runs = new ArrayList<>();
-        int inProgress = 0;
-        for (ReviewSession session : sessions) {
-            Long duration = ReviewSessionService.effectiveDurationMs(session, now, properties.review());
-            if (duration == null) {
-                inProgress++;
-                continue;
-            }
-            runs.add(new Run(duration, session.getStartedAt(), true, limit));
+    /**
+     * One review: a teacher's sessions on one team's results page, each starting at most the
+     * review gap after the previous one ended (going back to the Overview and returning within
+     * the gap stays one review). Its time is the sum of the sessions' active time.
+     *
+     * @param inProgress a session in it is still beating; the review is not counted yet
+     */
+    public record Review(String teacherId, String teamKey, Instant startedAt, Instant endedAt,
+            long activeMs, int sessions, boolean inProgress) {
+
+        Review plus(ReviewSession session, boolean live) {
+            Instant end = session.effectiveEnd().isAfter(endedAt) ? session.effectiveEnd() : endedAt;
+            return new Review(teacherId, teamKey, startedAt, end, activeMs + activeMs(session),
+                sessions + 1, inProgress || live);
         }
-        TargetSummary summary = base(T6, "Teacher monitoring and review of a group", limit, "ms", "max");
+
+        static Review of(ReviewSession session, boolean live) {
+            return new Review(session.getTeacherUserId(), ValidationFilter.key(session.getTeamId()),
+                session.getStartedAt(), session.effectiveEnd(), activeMs(session), 1, live);
+        }
+
+        private static long activeMs(ReviewSession session) {
+            return session.getActiveMs() == null ? 0 : session.getActiveMs();
+        }
+    }
+
+    /** Groups tagged sessions into reviews (untagged ones, recorded before tagging, are left out). */
+    public static List<Review> reviews(List<ReviewSession> sessions, Instant now, ValidationProperties.Review settings) {
+        Map<String, List<ReviewSession>> byTeacherAndTeam = new TreeMap<>();
+        for (ReviewSession session : sessions) {
+            if (!session.isTagged()) continue;
+            String key = session.getTeacherUserId() + "\u0000" + ValidationFilter.key(session.getTeamId());
+            byTeacherAndTeam.computeIfAbsent(key, k -> new ArrayList<>()).add(session);
+        }
+        List<Review> reviews = new ArrayList<>();
+        for (List<ReviewSession> group : byTeacherAndTeam.values()) {
+            group.sort(Comparator.comparing(ReviewSession::getStartedAt)
+                .thenComparing(ReviewSession::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+            Review current = null;
+            for (ReviewSession session : group) {
+                boolean live = session.isLive(now, settings.staleMs());
+                if (current != null
+                        && Duration.between(current.endedAt(), session.getStartedAt()).toMillis() <= settings.reviewGapMs()) {
+                    current = current.plus(session, live);
+                } else {
+                    if (current != null) reviews.add(current);
+                    current = Review.of(session, live);
+                }
+            }
+            if (current != null) reviews.add(current);
+        }
+        reviews.sort(Comparator.comparing(Review::startedAt));
+        return reviews;
+    }
+
+    /**
+     * T6 per review: latest, average and longest review time, reviews over the limit. Met when
+     * the average review time is within the limit; over-limit reviews and Teams met are shown for
+     * information only. Pooled, T6 is "not yet measurable" until enough teams have a review.
+     */
+    TargetSummary reviewSessions(List<ReviewSession> sessions, List<OverviewSession> overview,
+            boolean pooled, Instant now) {
+        long limit = properties.targets().reviewMaxMs();
+        List<Review> all = reviews(sessions, now, properties.review());
+        List<Review> done = all.stream().filter(r -> !r.inProgress()).toList();
+        List<Run> runs = done.stream().map(r -> new Run(r.activeMs(), r.startedAt(), true, limit)).toList();
+
+        TargetSummary summary = base(T6, "Teacher review time per group", limit, "ms", "max");
         timed(summary, runs);
         summary.setFailed(null);
-        return summary.detail("inProgress", inProgress);
+        summary.setPctWithinTarget(null);
+        summary.setTargetMet(runs.isEmpty() ? null : summary.getAverageMs() <= limit);
+
+        int teams = (int) done.stream().map(Review::teamKey).distinct().count();
+        summary.detail("inProgress", all.size() - done.size())
+            .detail("sessions", (int) sessions.stream().filter(ReviewSession::isTagged).count())
+            .detail("teamsWithReviews", teams)
+            // Recorded before sessions were tagged with their page: page unknown, not counted.
+            .detail("untaggedExcluded", (int) sessions.stream().filter(s -> !s.isTagged()).count());
+        if (!pooled) return summary;
+
+        int minTeams = properties.targets().minScoredTeams();
+        summary.detail("minTeams", minTeams);
+        if (teams < minTeams) {
+            summary.setTargetMet(null);
+            summary.detail("notYetMeasurable", true);
+        }
+        // Overview time is shown here but given to no team.
+        List<OverviewSession> visits = overview == null ? List.of() : overview;
+        long overviewMs = visits.stream().mapToLong(v -> v.getActiveMs() == null ? 0 : v.getActiveMs()).sum();
+        summary.detail("overviewSessions", visits.size())
+            .detail("overviewMs", overviewMs)
+            .detail("overviewAverageMs", visits.isEmpty() ? null : Math.round((double) overviewMs / visits.size()));
+        return summary;
     }
 
     // ── T2 ──────────────────────────────────────────────────────────────────
@@ -135,7 +227,8 @@ public final class MeasurableTargetsCalculator {
      * component that stage needs and those components realize the goal: no open (not dismissed)
      * analysis gap in that stage ({@link TraceabilityClusterService#stageCovered}). So a goal is
      * fully covered only when all its necessary components are mapped and realize it.
-     * Coverage = covered cells ÷ (goal rows × active stages).
+     * Coverage is goal-based: fully covered goals ÷ goal rows, where a goal is fully covered when
+     * every active stage's cell is covered. The cell counts are kept for detail.
      */
     public record GoalCoverage(int goals, int activeStages, int coveredCells, int totalCells,
             int fullyCoveredGoals, int partialGoals, int unmappedGoals) {
@@ -168,6 +261,11 @@ public final class MeasurableTargetsCalculator {
                 clusters.size() * activeStages.size(), full, partial, unmapped);
         }
 
+        /** Fully covered goals ÷ goals, percent; null with no stage started. */
+        public Double pct() {
+            return totalCells == 0 || goals == 0 ? null : round1(100.0 * fullyCoveredGoals / goals);
+        }
+
         public GoalCoverage plus(GoalCoverage other) {
             return new GoalCoverage(goals + other.goals, Math.max(activeStages, other.activeStages),
                 coveredCells + other.coveredCells, totalCells + other.totalCells,
@@ -190,132 +288,107 @@ public final class MeasurableTargetsCalculator {
         }
     }
 
+    /** T2 team states. */
+    public static final String SCORED = "SCORED", PENDING_CORRECTION = "PENDING_CORRECTION", NOT_STARTED = "NOT_STARTED";
+
     /**
-     * T2 from a team's coverage versions (one per Analyze run). A team gets a score only once it
-     * has updated its mapping since v1 <em>and</em> run Analyze on that mapping:
-     * <ul>
-     *   <li><b>scored</b> ({@code correctedTeams}): a later version's mapping differs from v1's,
-     *       and the mapping hasn't changed since the newest version. Its newest version is the
-     *       value; v1 and {@code latestOnInitialStages} (the newest version over v1's stages only)
-     *       give a like-for-like before → after.</li>
-     *   <li><b>awaiting analysis</b>: the mapping changed after the newest version, so that version
-     *       no longer shows it. No score until the next Analyze run.</li>
-     *   <li><b>not updated</b>: only v1, or later runs with the same links as v1.</li>
-     * </ul>
-     * Only scored teams add cells, so the pooled total is made of scored teams alone. Versions
-     * saved before the mapping fingerprint existed count as updated and current.
+     * One team's T2 state: {@code v1} is its first Analyze version (before correction), {@code v2}
+     * its newest Analyze version whose links differ from v1's (after correction). Scored = has a
+     * v2; pending correction = v1 but no v2; not started = no v1.
      */
-    public record CoverageHistory(GoalCoverage initial, GoalCoverage latest, GoalCoverage latestOnInitialStages,
-            int versions, String latestStatus, int teams, int correctedTeams, int awaitingAnalysisTeams,
-            List<GoalCoverageVersion> history) {
+    public record TeamCorrection(String teamId, GoalCoverageVersion v1, GoalCoverageVersion v2) {
 
-        public static final CoverageHistory NONE = new CoverageHistory(
-            GoalCoverage.NONE, GoalCoverage.NONE, GoalCoverage.NONE, 0, null, 0, 0, 0, List.of());
-
-        /** One team's versions, oldest first, without checking the current mapping. */
-        public static CoverageHistory of(List<GoalCoverageVersion> versions) {
-            return of(versions, null);
+        public String state() {
+            if (v2 != null) return SCORED;
+            return v1 != null ? PENDING_CORRECTION : NOT_STARTED;
         }
 
         /**
-         * @param currentMappingHash the hash of the team's links now ({@link GoalCoverageHistoryService#currentMappingHash});
-         *                           null skips the "changed since the last analysis" check
+         * v2 coverage: goals fully covered in every stage started in v2 ÷ goals, unrounded; null
+         * without a v2.
          */
-        public static CoverageHistory of(List<GoalCoverageVersion> versions, String currentMappingHash) {
-            if (versions == null || versions.isEmpty()) return NONE;
-            GoalCoverageVersion first = versions.get(0);
-            GoalCoverageVersion last = versions.get(versions.size() - 1);
-            boolean stale = currentMappingHash != null && last.getMappingHash() != null
-                && !currentMappingHash.equals(last.getMappingHash());
-            boolean scored = !stale && corrected(versions);
-            return new CoverageHistory(
-                scored ? first.coverage() : GoalCoverage.NONE,
-                scored ? last.coverage() : GoalCoverage.NONE,
-                scored ? onStagesOf(first, last) : GoalCoverage.NONE,
-                versions.size(), last.getStatus(), 1, scored ? 1 : 0, stale ? 1 : 0, List.copyOf(versions));
+        public Double v2Ratio() {
+            return v2 == null || v2.getTotalCells() == 0 || v2.getGoals() == 0 ? null
+                : (double) v2.getFullyCoveredGoals() / v2.getGoals();
         }
 
-        private static boolean corrected(List<GoalCoverageVersion> versions) {
-            String initialHash = versions.get(0).getMappingHash();
-            for (GoalCoverageVersion later : versions.subList(1, versions.size())) {
-                if (initialHash == null || later.getMappingHash() == null) return true;
-                if (!initialHash.equals(later.getMappingHash())) return true;
-            }
-            return false;
+        /** v1 coverage: goals fully covered in every stage started in v1 ÷ goals, percent. */
+        public Double v1Pct() {
+            return v1 == null || v1.getTotalCells() == 0 || v1.getGoals() == 0 ? null
+                : round1(100.0 * v1.getFullyCoveredGoals() / v1.getGoals());
         }
 
-        /** {@code later}'s covered cells in {@code first}'s stages only. */
-        private static GoalCoverage onStagesOf(GoalCoverageVersion first, GoalCoverageVersion later) {
-            Map<String, Integer> laterByStage = later.stageCoverageMap();
-            Set<String> stages = first.stageCoverageMap().keySet();
-            int covered = stages.stream().mapToInt(stage -> laterByStage.getOrDefault(stage, 0)).sum();
-            return new GoalCoverage(later.getGoals(), stages.size(), covered,
-                later.getGoals() * stages.size(), 0, 0, 0);
-        }
-
-        /** Teams with no mapping update since v1 (and none waiting for an analysis). */
-        public int uncorrectedTeams() {
-            return teams - correctedTeams - awaitingAnalysisTeams;
-        }
-
-        /** Pools teams: cells add up; the per-team history and status are not carried. */
-        public CoverageHistory plus(CoverageHistory other) {
-            return new CoverageHistory(initial.plus(other.initial), latest.plus(other.latest),
-                latestOnInitialStages.plus(other.latestOnInitialStages), versions + other.versions, null,
-                teams + other.teams, correctedTeams + other.correctedTeams,
-                awaitingAnalysisTeams + other.awaitingAnalysisTeams, List.of());
+        /**
+         * v2 coverage counted on v1's stages only, so the v1 → v2 change is like for like: v2's goals
+         * fully covered in each of v1's stages ÷ v2's goals. Null for versions saved before this
+         * count was stored.
+         */
+        public Double v2OnV1StagesPct() {
+            if (v1 == null || v2 == null || v2.getGoalsCompleteOnV1Stages() == null || v2.getGoals() == 0) return null;
+            return round1(100.0 * v2.getGoalsCompleteOnV1Stages() / v2.getGoals());
         }
     }
 
-    TargetSummary goalCoverage(GoalCoverage coverage) {
+    /** "Average v2 coverage of scored teams ≥ 90%; at least 3 teams scored", from the settings. */
+    String goalCoveragePassRule() {
+        return "Average v2 coverage of scored teams ≥ " + formatNumber(properties.targets().goalCoverageMinPct())
+            + "%; at least " + properties.targets().minScoredTeams() + " teams scored";
+    }
+
+    /**
+     * T2: the average of the scored teams' v2 coverage percentages (not pooled cells). Met when
+     * the average reaches the target. Pooled, "not yet measurable" until enough teams are scored.
+     * Teams met (v2 ≥ target) is information only.
+     */
+    TargetSummary goalCoverage(List<TeamCorrection> teams, boolean pooled) {
         double min = properties.targets().goalCoverageMinPct();
-        TargetSummary summary = base(T2, "SMART Goal coverage", min, "%", "min");
-        summary.setCount(coverage.goals());
-        Double pct = pct(coverage);
-        summary.setValuePct(pct);
-        summary.setTargetMet(pct == null ? null : pct >= min);
-        return summary.detail("coveredCells", coverage.coveredCells()).detail("totalCells", coverage.totalCells())
-            .detail("activeStages", coverage.activeStages()).detail("fullyCoveredGoals", coverage.fullyCoveredGoals())
-            .detail("partialGoals", coverage.partialGoals()).detail("unmappedGoals", coverage.unmappedGoals());
-    }
+        TargetSummary summary = base(T2, "SMART Goal coverage after correction (v2)", min, "%", "min");
+        List<TeamCorrection> scored = teams.stream().filter(t -> SCORED.equals(t.state())).toList();
+        summary.setCount(scored.size());
+        Double average = scored.isEmpty() ? null
+            : round1(100.0 * scored.stream().mapToDouble(TeamCorrection::v2Ratio).average().orElse(0));
+        summary.setValuePct(average);
+        summary.setTargetMet(average == null ? null : average >= min);
 
-    /** T2 after user correction: the latest version, with v1 alongside it and the version list. */
-    TargetSummary goalCoverage(CoverageHistory history) {
-        TargetSummary summary = goalCoverage(history.latest());
-        summary.detail("versions", history.versions())
-            .detail("initialPct", pct(history.initial()))
-            .detail("latestOnInitialStagesPct", pct(history.latestOnInitialStages()))
-            .detail("latestStatus", history.latestStatus())
-            .detail("teams", history.teams())
-            .detail("correctedTeams", history.correctedTeams())
-            .detail("uncorrectedTeams", history.uncorrectedTeams())
-            .detail("awaitingAnalysisTeams", history.awaitingAnalysisTeams());
-        if (!history.history().isEmpty()) {
-            summary.detail("history", history.history().stream().map(v -> {
+        int minTeams = properties.targets().minScoredTeams();
+        summary.detail("passRule", goalCoveragePassRule())
+            .detail("scoredTeams", scored.size())
+            .detail("pendingTeams", (int) teams.stream().filter(t -> PENDING_CORRECTION.equals(t.state())).count())
+            .detail("notStartedTeams", (int) teams.stream().filter(t -> NOT_STARTED.equals(t.state())).count())
+            .detail("teamsMet", (int) scored.stream().filter(t -> 100.0 * t.v2Ratio() >= min).count());
+        if (pooled) {
+            summary.detail("minTeams", minTeams);
+            if (scored.size() < minTeams) {
+                summary.setTargetMet(null);
+                summary.detail("notYetMeasurable", true);
+            }
+        }
+        summary.detail("teams", scored.stream()
+            .sorted(Comparator.comparing(TeamCorrection::teamId, String.CASE_INSENSITIVE_ORDER))
+            .map(t -> {
                 Map<String, Object> row = new LinkedHashMap<>();
-                row.put("version", v.getVersion());
-                row.put("status", v.getStatus());
-                row.put("pct", v.coveragePct());
-                row.put("goals", v.getGoals());
-                row.put("fullyCoveredGoals", v.getFullyCoveredGoals());
-                row.put("coveredCells", v.getCoveredCells());
-                row.put("totalCells", v.getTotalCells());
-                row.put("activeStages", v.getActiveStages());
-                row.put("createdAt", v.getCreatedAt());
+                row.put("teamId", t.teamId());
+                row.put("pct", round1(100.0 * t.v2Ratio()));
+                row.put("activeStages", t.v2().getActiveStages());
+                row.put("goals", t.v2().getGoals());
+                row.put("fullyCoveredGoals", t.v2().getFullyCoveredGoals());
+                row.put("v1Pct", t.v1Pct());
+                row.put("v2OnV1StagesPct", t.v2OnV1StagesPct());
+                row.put("version", t.v2().getVersion());
+                row.put("createdAt", t.v2().getCreatedAt());
                 return row;
             }).toList());
-        }
         return summary;
     }
 
-    private static Double pct(GoalCoverage coverage) {
-        return coverage.totalCells() == 0 ? null : round1(100.0 * coverage.coveredCells() / coverage.totalCells());
+    private static String formatNumber(double value) {
+        return value == Math.rint(value) ? String.valueOf((long) value) : String.valueOf(value);
     }
 
     /** The other targets with T2 placed second, so every list reads T1, T2, T3 … T7. */
-    public List<TargetSummary> withGoalCoverage(List<TargetSummary> targets, CoverageHistory coverage) {
+    public List<TargetSummary> withGoalCoverage(List<TargetSummary> targets, List<TeamCorrection> teams, boolean pooled) {
         List<TargetSummary> all = new ArrayList<>(targets);
-        all.add(Math.min(1, all.size()), goalCoverage(coverage));
+        all.add(Math.min(1, all.size()), goalCoverage(teams, pooled));
         return all;
     }
 

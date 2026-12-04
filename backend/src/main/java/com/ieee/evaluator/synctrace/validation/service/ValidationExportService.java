@@ -44,9 +44,14 @@ public class ValidationExportService {
         "reason", "decided_at", "revoked_at");
     private static final List<String> COVERAGE_VERSION_HEADERS = List.of("id", "team_id", "version", "status",
         "goal_coverage_pct", "goals", "active_stages", "covered_cells", "total_cells", "fully_covered_goals",
-        "partial_goals", "unmapped_goals", "stage_coverage", "mapping_hash", "analysis_run_id", "created_at");
-    private static final List<String> REVIEW_SESSION_HEADERS = List.of("id", "team_id", "teacher_user_id",
-        "started_at", "last_activity_at", "ended_at", "end_reason", "duration_ms");
+        "partial_goals", "unmapped_goals", "goals_complete_on_v1_stages", "stage_coverage", "mapping_hash",
+        "analysis_run_id", "created_at");
+    // page is empty on sessions recorded before tagging (page unknown; T6 leaves them out);
+    // active_ms is what T6 counts, duration_ms is open-to-close time.
+    private static final List<String> REVIEW_SESSION_HEADERS = List.of("id", "team_id", "page", "teacher_user_id",
+        "started_at", "last_activity_at", "ended_at", "end_reason", "active_ms", "duration_ms");
+    private static final List<String> OVERVIEW_SESSION_HEADERS = List.of("id", "teacher_user_id",
+        "started_at", "last_activity_at", "ended_at", "end_reason", "active_ms", "duration_ms");
 
     /** Run-time sources: T1 (M1 goal extraction, M2 component extraction, M3 ingestion), T7 (M8 export). */
     private static final Set<String> T1_METRICS = Set.of("M1", "M2", "M3");
@@ -85,7 +90,8 @@ public class ValidationExportService {
             suggestionsTable("ai_suggestions.csv", data.suggestions()),
             reviewsTable("finding_reviews.csv", data.reviews()),
             coverageTable("diagnosis_coverage.csv", data.analysisCoverage()),
-            reviewSessionsTable("review_sessions.csv", data.reviewSessions()));
+            reviewSessionsTable("review_sessions.csv", data.reviewSessions()),
+            overviewSessionsTable("overview_sessions.csv", data.overviewSessions()));
     }
 
     /** Summary sheet plus one sheet per target (T1 … T7); T2's sheet is its coverage versions. */
@@ -100,17 +106,19 @@ public class ValidationExportService {
             reviewsTable("T4 Finding reviews", data.reviews()),
             coverageTable("T5 Diagnosis coverage", data.analysisCoverage()),
             reviewSessionsTable("T6 Review sessions", data.reviewSessions()),
+            overviewSessionsTable("T6 Overview sessions", data.overviewSessions()),
             eventsTable("T7 Export times", data.events(), e -> "M8".equals(e.getMetricCode())));
     }
 
     private static final List<String> SUMMARY_HEADERS = List.of("team_id",
         "t1_runs", "t1_latest_s", "t1_avg_s", "t1_max_s", "t1_over_limit", "t1_failed", "t1_met",
-        "t2_goal_coverage_pct", "t2_goals", "t2_active_stages", "t2_covered_cells", "t2_total_cells",
-        "t2_versions", "t2_initial_pct", "t2_latest_on_initial_stages_pct", "t2_latest_status", "t2_scored_teams", "t2_awaiting_analysis_teams", "t2_not_updated_teams", "t2_met",
+        // T2: the average v2 coverage of scored teams; v1/v2 details only on a single team's row.
+        "t2_avg_v2_coverage_pct", "t2_scored_teams", "t2_pending_correction_teams", "t2_not_started_teams",
+        "t2_teams_met", "t2_v2_active_stages", "t2_v1_pct", "t2_v2_on_v1_stages_pct", "t2_v2_at", "t2_met",
         "t3_acceptance_rate", "t3_accepted", "t3_edited", "t3_rejected", "t3_met",
         "t4_precision_pct", "t4_confirmed", "t4_dismissed", "t4_unreviewed", "t4_met",
         "t5_diagnosis_coverage_pct", "t5_gaps_with_both", "t5_gaps", "t5_latest_run_pct", "t5_met",
-        "t6_sessions", "t6_latest_min", "t6_avg_min", "t6_max_min", "t6_over_limit", "t6_met",
+        "t6_reviews", "t6_latest_min", "t6_avg_min", "t6_max_min", "t6_over_limit", "t6_met",
         "t7_exports", "t7_latest_s", "t7_avg_s", "t7_max_s", "t7_over_limit", "t7_failed", "t7_met");
 
     /** One row per team; with more than one team, an "All teams" row pools them. */
@@ -128,11 +136,11 @@ public class ValidationExportService {
         row.addAll(Arrays.asList(t1.getCount(), seconds(t1.getLatestMs()), seconds(t1.getAverageMs()),
             seconds(t1.getMaxMs()), t1.getOverLimit(), t1.getFailed(), t1.getTargetMet()));
         TargetSummary t2 = team.target(MeasurableTargetsCalculator.T2);
-        row.addAll(Arrays.asList(t2.getValuePct(), t2.getCount(), t2.getDetails().get("activeStages"),
-            t2.getDetails().get("coveredCells"), t2.getDetails().get("totalCells"), t2.getDetails().get("versions"),
-            t2.getDetails().get("initialPct"), t2.getDetails().get("latestOnInitialStagesPct"),
-            t2.getDetails().get("latestStatus"), t2.getDetails().get("correctedTeams"),
-            t2.getDetails().get("awaitingAnalysisTeams"), t2.getDetails().get("uncorrectedTeams"), t2.getTargetMet()));
+        Map<?, ?> v2 = singleTeamRow(t2);
+        row.addAll(Arrays.asList(t2.getValuePct(), t2.getDetails().get("scoredTeams"),
+            t2.getDetails().get("pendingTeams"), t2.getDetails().get("notStartedTeams"), t2.getDetails().get("teamsMet"),
+            v2 == null ? null : v2.get("activeStages"), v2 == null ? null : v2.get("v1Pct"),
+            v2 == null ? null : v2.get("v2OnV1StagesPct"), v2 == null ? null : v2.get("createdAt"), t2.getTargetMet()));
         TargetSummary t3 = team.target(MeasurableTargetsCalculator.T3);
         row.addAll(Arrays.asList(t3.getValuePct(), t3.getDetails().get("accepted"), t3.getDetails().get("edited"),
             t3.getDetails().get("rejected"), t3.getTargetMet()));
@@ -162,9 +170,16 @@ public class ValidationExportService {
 
     Table reviewSessionsTable(String name, List<ReviewSession> sessions) {
         List<List<Object>> rows = sessions.stream().map(s -> Arrays.<Object>asList(
-            s.getId(), s.getTeamId(), s.getTeacherUserId(), s.getStartedAt(), s.getLastActivityAt(),
-            s.getEndedAt(), s.getEndReason(), s.getDurationMs())).toList();
+            s.getId(), s.getTeamId(), s.getPage(), s.getTeacherUserId(), s.getStartedAt(), s.getLastActivityAt(),
+            s.getEndedAt(), s.getEndReason(), s.getActiveMs(), s.getDurationMs())).toList();
         return new Table(name, REVIEW_SESSION_HEADERS, rows);
+    }
+
+    Table overviewSessionsTable(String name, List<OverviewSession> sessions) {
+        List<List<Object>> rows = sessions.stream().map(s -> Arrays.<Object>asList(
+            s.getId(), s.getTeacherUserId(), s.getStartedAt(), s.getLastActivityAt(),
+            s.getEndedAt(), s.getEndReason(), s.getActiveMs(), s.getDurationMs())).toList();
+        return new Table(name, OVERVIEW_SESSION_HEADERS, rows);
     }
 
     Table eventsTable(String name, List<ValidationEvent> events, Predicate<ValidationEvent> include) {
@@ -187,12 +202,18 @@ public class ValidationExportService {
         return new Table(name, SUGGESTION_HEADERS, rows);
     }
 
+    /** A team's own v2 row from the T2 details; null on the pooled row or without a v2. */
+    private static Map<?, ?> singleTeamRow(TargetSummary t2) {
+        if (!(t2.getDetails().get("teams") instanceof List<?> teams) || teams.size() != 1) return null;
+        return teams.get(0) instanceof Map<?, ?> row ? row : null;
+    }
+
     /** Every T2 coverage version (one per Analyze run) of the teams in the export, all time. */
     Table coverageVersionsTable(String name, List<GoalCoverageVersion> versions) {
         List<List<Object>> rows = versions.stream().map(v -> Arrays.<Object>asList(
             v.getId(), v.getTeamId(), v.getVersion(), v.getStatus(), v.coveragePct(), v.getGoals(),
             v.getActiveStages(), v.getCoveredCells(), v.getTotalCells(), v.getFullyCoveredGoals(),
-            v.getPartialGoals(), v.getUnmappedGoals(), v.getStageCoverage(), v.getMappingHash(), v.getAnalysisRunId(),
+            v.getPartialGoals(), v.getUnmappedGoals(), v.getGoalsCompleteOnV1Stages(), v.getStageCoverage(), v.getMappingHash(), v.getAnalysisRunId(),
             v.getCreatedAt())).toList();
         return new Table(name, COVERAGE_VERSION_HEADERS, rows);
     }

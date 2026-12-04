@@ -16,7 +16,6 @@ import {
   syncStagedMappings,
 } from '../api';
 import { notifyMappingsChanged, useMappingsChangedRefresh } from '../utils/mappingEvents';
-import { useStageHeartbeat } from './useStageHeartbeat';
 import { API_BASE_URL, getEvaluationHistory } from '../../api';
 import { extractSubmissionMeta } from '../../utils/dashboardUtils';
 import {
@@ -131,8 +130,6 @@ export function openProgressStream(sessionId, onProgress) {
  */
 export function useStagedTraceability(showToast, teamCode) {
   const [selectedStage, setSelectedStageState] = useState(STAGES[0].key);
-  // Invisible validation metric M4: time spent on the open stage.
-  useStageHeartbeat(teamCode, selectedStage);
   const [selectedSourceId, setSelectedSourceId] = useState(null);
   const [selectedTargetIds, setSelectedTargetIds] = useState(() => new Set());
 

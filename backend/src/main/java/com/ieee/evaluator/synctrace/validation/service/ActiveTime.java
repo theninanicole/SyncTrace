@@ -5,11 +5,11 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * Active-time accounting for M4 from client heartbeats. While a stage is open and the tab is
- * visible the client sends a heartbeat about every 30 s. The time between two consecutive
- * heartbeats counts as active when the gap is at most the idle threshold (2 min); a longer
- * gap is idle and adds nothing. A "hidden" heartbeat closes the interval, so time spent with
- * the tab hidden is never counted even when the next heartbeat arrives within 2 minutes.
+ * Active-time accounting from client heartbeats (T6 review sessions). While the page is open,
+ * visible and in use, the client beats about every 30 s. The time between two consecutive beats
+ * counts as active when the gap is at most the given maximum; a longer gap is idle and adds
+ * nothing. An inactive ("hidden") beat closes the interval, so time with the tab hidden or idle
+ * is never counted even when the next beat arrives soon after.
  */
 public final class ActiveTime {
 

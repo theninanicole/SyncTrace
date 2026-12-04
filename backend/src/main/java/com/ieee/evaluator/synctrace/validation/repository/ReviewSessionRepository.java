@@ -5,12 +5,12 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 public interface ReviewSessionRepository extends JpaRepository<ReviewSession, Long> {
-    List<ReviewSession> findByTeacherUserIdAndEndedAtIsNullOrderByIdAsc(String teacherUserId);
+    Optional<ReviewSession> findFirstByTeacherUserIdAndClientSessionIdOrderByIdDesc(
+        String teacherUserId, String clientSessionId);
 
     List<ReviewSession> findByStartedAtGreaterThanEqualAndStartedAtLessThanOrderByStartedAtAscIdAsc(
         Instant from, Instant to);
-
-    List<ReviewSession> findByTeamIdIgnoreCaseOrderByStartedAtAscIdAsc(String teamId);
 }

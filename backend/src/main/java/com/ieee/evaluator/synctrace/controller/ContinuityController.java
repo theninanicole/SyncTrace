@@ -12,7 +12,6 @@ import com.ieee.evaluator.synctrace.service.SourceCodeAlignmentService;
 import com.ieee.evaluator.synctrace.service.SyncTraceAccessGuard;
 import com.ieee.evaluator.synctrace.service.TeamAnalysisLock;
 import com.ieee.evaluator.synctrace.validation.model.ValidationEvent;
-import com.ieee.evaluator.synctrace.validation.model.ValidationOperation;
 import com.ieee.evaluator.synctrace.validation.service.FindingReviewService;
 import com.ieee.evaluator.synctrace.validation.service.GoalCoverageHistoryService;
 import com.ieee.evaluator.synctrace.validation.service.ValidationContext;
@@ -62,12 +61,10 @@ public class ContinuityController {
         this.analysisLock = analysisLock;
     }
 
-    private ValidationTiming validationTiming = ValidationTiming.passThrough();
     private ValidationRecorder validationRecorder;
 
     @Autowired(required = false)
-    void setValidationMetrics(ValidationTiming validationTiming, ValidationRecorder validationRecorder) {
-        this.validationTiming = validationTiming;
+    void setValidationRecorder(ValidationRecorder validationRecorder) {
         this.validationRecorder = validationRecorder;
     }
 
@@ -130,11 +127,8 @@ public class ContinuityController {
                 return ResponseEntity.badRequest().body(Map.of("error", "teamCode is required"));
             }
 
-            // Recorded under M6 as ALIGNMENT, but not counted toward the M6 target.
             String analysisRunId = runId(payload.get("analysisRunId"));
-            List<ContinuityFinding> findings = validationTiming.time(ValidationOperation.ALIGNMENT,
-                ValidationContext.forTeam(teamCode).analysisRunId(analysisRunId),
-                () -> alignmentService.analyzeAlignment(teamCode, model, sessionId), List::size);
+            List<ContinuityFinding> findings = alignmentService.analyzeAlignment(teamCode, model, sessionId);
             findings = withReviews(tagRun(findings, analysisRunId), teamCode);
 
             return ResponseEntity.ok(Map.of("findings", findings, "count", findings.size()));
@@ -158,15 +152,12 @@ public class ContinuityController {
             // Teachers and students can both run analysis now; serialize per team so two
             // overlapping runs can't both insert and leave duplicate findings.
             final String scopedTeam = teamCode;
-            // M6 step 1: includes waiting for the team's analysis lock.
             String analysisRunId = runId(payload.get("analysisRunId"));
             // The Results page uses its progress session id as the run id; the AI goal review
             // streams "Reviewed goal 2 of 5" on it.
             String sessionId = payload.get("analysisRunId") == null ? null : String.valueOf(payload.get("analysisRunId"));
-            ContinuityGapDetectionService.Result result = validationTiming.time(ValidationOperation.GAP_DETECTION,
-                    ValidationContext.forTeam(scopedTeam).analysisRunId(analysisRunId),
-                    () -> analysisLock.run(scopedTeam, () -> gapDetectionService.detect(scopedTeam, goalId, sessionId)),
-                    r -> r.findings().size());
+            ContinuityGapDetectionService.Result result =
+                    analysisLock.run(scopedTeam, () -> gapDetectionService.detect(scopedTeam, goalId, sessionId));
             List<ContinuityFinding> findings = withReviews(tagRun(result.findings(), analysisRunId), scopedTeam);
             // T2: each team-wide Analyze run is the next version of the team's goal coverage.
             if (goalId == null && validationRecorder != null) {
@@ -205,13 +196,12 @@ public class ContinuityController {
                 return ResponseEntity.badRequest().body(Map.of("error", "teamCode is required"));
             }
 
-            // M6 step 2 (AI) and, whatever its outcome, the M7 coverage snapshot of this run.
+            // T5 (M7): whatever the AI step's outcome, snapshot this run's diagnosis coverage.
             ValidationContext metric = ValidationContext.forTeam(teamCode)
                 .analysisRunId(runId(payload.get("analysisRunId")));
             List<DiagnosticRecommendation> recommendations;
             try {
-                recommendations = validationTiming.time(ValidationOperation.RECOMMENDATIONS, metric,
-                    () -> recommendationService.generateRecommendations(teamCode, model, sessionId), List::size);
+                recommendations = recommendationService.generateRecommendations(teamCode, model, sessionId);
             } catch (Exception e) {
                 String status = ValidationTiming.statusOf(e, metric);
                 if (status != null) recordCoverage(teamCode, metric.analysisRunId(), status);
@@ -262,7 +252,6 @@ public class ContinuityController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
-        teamChanged(finding.getTeamCode());
         return ResponseEntity.ok(reviewedFinding(finding));
     }
 
@@ -272,7 +261,6 @@ public class ContinuityController {
         ContinuityFinding finding = scopedFinding(findingId);
         if (finding == null) return findingNotFound();
         reviewService.undo(finding);
-        teamChanged(finding.getTeamCode());
         return ResponseEntity.ok(reviewedFinding(finding));
     }
 
@@ -302,10 +290,6 @@ public class ContinuityController {
         body.put("findingId", finding.getId());
         body.put("review", finding.getReview());
         return body;
-    }
-
-    private void teamChanged(String teamCode) {
-        if (validationRecorder != null) validationRecorder.teamChanged(teamCode);
     }
 
     /**
