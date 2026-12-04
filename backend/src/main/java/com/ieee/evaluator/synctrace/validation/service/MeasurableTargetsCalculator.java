@@ -342,7 +342,7 @@ public final class MeasurableTargetsCalculator {
      */
     TargetSummary goalCoverage(List<TeamCorrection> teams, boolean pooled) {
         double min = properties.targets().goalCoverageMinPct();
-        TargetSummary summary = base(T2, "SMART Goal coverage after correction (v2)", min, "%", "min");
+        TargetSummary summary = base(T2, "SMART Goal coverage after correction", min, "%", "min");
         List<TeamCorrection> scored = teams.stream().filter(t -> SCORED.equals(t.state())).toList();
         summary.setCount(scored.size());
         Double average = scored.isEmpty() ? null
