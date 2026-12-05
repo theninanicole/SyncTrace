@@ -7,12 +7,14 @@ import com.ieee.evaluator.service.AiProvider;
 import com.ieee.evaluator.service.ProgressEmitter;
 import com.ieee.evaluator.synctrace.model.ArtifactKind;
 import com.ieee.evaluator.synctrace.model.ContinuityFinding.Severity;
+import com.ieee.evaluator.synctrace.model.MappingSuggestion;
 import com.ieee.evaluator.synctrace.model.SmartGoal;
 import com.ieee.evaluator.synctrace.model.StagedTraceMapping;
 import com.ieee.evaluator.synctrace.model.TraceComponent;
 import com.ieee.evaluator.synctrace.model.TraceComponent.DocType;
 import com.ieee.evaluator.synctrace.model.GoalReviewSnapshot;
 import com.ieee.evaluator.synctrace.repository.GoalReviewSnapshotRepository;
+import com.ieee.evaluator.synctrace.repository.MappingSuggestionRepository;
 import com.ieee.evaluator.synctrace.repository.StagedTraceMappingRepository;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GapCategory;
 import com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster;
@@ -73,6 +75,14 @@ public class GoalGapReviewService {
     @Value("${synctrace.continuity.ai-review.min-confidence:0.7}")
     double minConfidence = 0.7;
 
+    /**
+     * A "doesn't align with the goal" finding needs this confidence. Higher than the others: it
+     * tells students to unlink a component, and the same feature named differently from the
+     * goal's wording was often judged misaligned at 0.7–0.8.
+     */
+    @Value("${synctrace.continuity.ai-review.min-misaligned-confidence:0.85}")
+    double minMisalignedConfidence = 0.85;
+
     public GoalGapReviewService(StagedTraceMappingRepository stagedRepository, ProgressEmitter progressEmitter,
             List<AiProvider> providers) {
         this.stagedRepository = stagedRepository;
@@ -92,6 +102,7 @@ public class GoalGapReviewService {
 
         List<StagedTraceMapping> chain = teamCode == null ? List.of()
             : stagedRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(teamCode.trim());
+        Map<Long, String> suggestionReasons = suggestionReasons(teamCode, chain);
 
         // A goal whose inputs haven't changed since its last completed review keeps that review's
         // gaps: the AI is not asked again, so an unchanged mapping keeps its status and issues.
@@ -100,7 +111,7 @@ public class GoalGapReviewService {
         Map<Long, GoalReviewSnapshot> snapshots = loadSnapshots(teamCode);
         List<GoalCluster> toReview = new ArrayList<>();
         for (GoalCluster cluster : mapped) {
-            String key = inputKey(cluster, reached, chain);
+            String key = inputKey(cluster, reached, chain, suggestionReasons);
             inputKeys.put(cluster.id(), key);
             List<AiGap> previous = reusable(snapshots.get(cluster.id()), key);
             if (previous != null) gaps.put(cluster.id(), previous);
@@ -128,7 +139,7 @@ public class GoalGapReviewService {
             for (GoalCluster cluster : toReview) {
                 futures.put(completion.submit(() -> {
                     try {
-                        List<AiGap> reviewed = reviewGoal(provider, cluster, reached, chain);
+                        List<AiGap> reviewed = reviewGoal(provider, cluster, reached, chain, suggestionReasons);
                         gaps.put(cluster.id(), reviewed);
                         saveSnapshot(teamCode, cluster.id(), inputKeys.get(cluster.id()), reviewed);
                     } catch (Exception e) {
@@ -169,9 +180,47 @@ public class GoalGapReviewService {
      * Part of every input key. Bump it when the way a reply becomes findings changes (parse rules,
      * severities, wording), so saved reviews made under the old rules are not reused.
      */
-    static final String REVIEW_VERSION = "goal-review-12";
+    static final String REVIEW_VERSION = "goal-review-14";
 
     private GoalReviewSnapshotRepository snapshotRepository;
+    private MappingSuggestionRepository suggestionRepository;
+
+    /** AI suggestions, for why an AI-suggested link was made; absent (unit tests) means none are shown. */
+    @Autowired(required = false)
+    void setSuggestionRepository(MappingSuggestionRepository suggestionRepository) {
+        this.suggestionRepository = suggestionRepository;
+    }
+
+    /**
+     * Link id → the reason the suggestion AI gave, for each link made by accepting (or editing) an
+     * AI suggestion. The review sees it, so it doesn't overturn that match without cause.
+     */
+    Map<Long, String> suggestionReasons(String teamCode, List<StagedTraceMapping> chain) {
+        if (suggestionRepository == null || teamCode == null || chain.isEmpty()) return Map.of();
+        List<MappingSuggestion> suggestions;
+        try {
+            suggestions = suggestionRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc(teamCode.trim());
+        } catch (Exception e) {
+            log.warn("Couldn't load AI suggestions of team {}: {}", teamCode, e.getMessage());
+            return Map.of();
+        }
+        // stage|source|target → reason of the newest accepted or edited suggestion.
+        Map<String, String> byEnds = new HashMap<>();
+        for (MappingSuggestion suggestion : suggestions) {
+            if (suggestion.getStatus() != MappingSuggestion.Status.ACCEPTED
+                && suggestion.getStatus() != MappingSuggestion.Status.EDITED) continue;
+            String reason = clean(suggestion.getReason());
+            if (reason.isEmpty()) continue;
+            byEnds.put(suggestion.getStage() + "|" + suggestion.getSourceId() + "|" + suggestion.getTargetComponentId(), reason);
+        }
+        Map<Long, String> reasons = new HashMap<>();
+        for (StagedTraceMapping link : chain) {
+            if (link.getId() == null || link.effectiveOrigin() == StagedTraceMapping.Origin.MANUAL) continue;
+            String reason = byEnds.get(link.getStage() + "|" + link.getSourceId() + "|" + link.getTargetId());
+            reasons.put(link.getId(), reason == null ? "" : reason);
+        }
+        return reasons;
+    }
 
     /** Saved reviews; absent (unit tests) means every goal is reviewed every time. */
     @Autowired(required = false)
@@ -185,10 +234,15 @@ public class GoalGapReviewService {
      * checks), the attached diagram images, the confidence threshold and {@link #REVIEW_VERSION}.
      */
     String inputKey(GoalCluster cluster, Set<DocType> reached, List<StagedTraceMapping> chain) {
+        return inputKey(cluster, reached, chain, Map.of());
+    }
+
+    String inputKey(GoalCluster cluster, Set<DocType> reached, List<StagedTraceMapping> chain,
+            Map<Long, String> suggestionReasons) {
         StringBuilder key = new StringBuilder()
             .append(REVIEW_VERSION).append('\n')
-            .append(minConfidence).append('\n')
-            .append(prompt(cluster, reached, chain));
+            .append(minConfidence).append(' ').append(minMisalignedConfidence).append('\n')
+            .append(prompt(cluster, reached, chain, suggestionReasons));
         for (TraceComponent component : imageComponents(cluster)) {
             key.append("\nimage ").append(code(component)).append(' ').append(sha256(component.getImageData().trim()));
         }
@@ -254,8 +308,13 @@ public class GoalGapReviewService {
 
     List<AiGap> reviewGoal(AiProvider provider, GoalCluster cluster, Set<DocType> reached,
             List<StagedTraceMapping> chain) throws Exception {
+        return reviewGoal(provider, cluster, reached, chain, Map.of());
+    }
+
+    List<AiGap> reviewGoal(AiProvider provider, GoalCluster cluster, Set<DocType> reached,
+            List<StagedTraceMapping> chain, Map<Long, String> suggestionReasons) throws Exception {
         Map<String, TraceComponent> byCode = componentsByCode(cluster);
-        String prompt = prompt(cluster, reached, chain);
+        String prompt = prompt(cluster, reached, chain, suggestionReasons);
         // The diagrams themselves are the best evidence of what a component covers.
         List<String> images = new ArrayList<>();
         List<String> labels = new ArrayList<>();
@@ -285,6 +344,11 @@ public class GoalGapReviewService {
     // ── Prompt ──────────────────────────────────────────────────────────────
 
     String prompt(GoalCluster cluster, Set<DocType> reached, List<StagedTraceMapping> chain) {
+        return prompt(cluster, reached, chain, Map.of());
+    }
+
+    String prompt(GoalCluster cluster, Set<DocType> reached, List<StagedTraceMapping> chain,
+            Map<Long, String> suggestionReasons) {
         StringBuilder sb = new StringBuilder();
         sb.append("You review the traceability of ONE SMART Goal in a student software project's IEEE documents.\n\n");
         sb.append("Stages the team has reached: ").append(reachedStages(reached)).append(".\n");
@@ -317,9 +381,10 @@ public class GoalGapReviewService {
             }
         }
 
-        List<String> links = links(cluster, chain);
+        List<String> links = links(cluster, chain, suggestionReasons);
         sb.append("\nTRACE LINKS THE STUDENTS MADE (source → target). SDD, STD and SPMP components are linked to ")
-          .append("the SMART Goal as a whole, not to individual SRS components:\n");
+          .append("the SMART Goal as a whole, not to individual SRS components. A link marked \"AI-suggested\" was ")
+          .append("proposed by an AI matcher and accepted by the students; its reason says why it matched:\n");
         if (links.isEmpty()) sb.append("(none)\n");
         links.forEach(link -> sb.append(link).append('\n'));
 
@@ -337,7 +402,12 @@ public class GoalGapReviewService {
                , list the components of that stage that specifically realize THAT transaction, and rate the stage:
                - "COVERED": at least one component is specifically about this objective's transaction (""").append(coveredExamples(reached)).append("""
                  ). A component only about the General goal as a whole, or about another objective's
-                 transaction, does not count.
+                 transaction, does not count. The component must show the transaction's own action being
+                 carried out (the step where the user or system actually does it). A component that only
+                 uses, reviews, edits, approves or displays the RESULT of that transaction afterwards does
+                 not realize it: e.g. for "the system parses an uploaded document into a problem statement",
+                 a use case where the user reviews or edits the generated statement is NOT_COVERED; the
+                 parsing step itself must be shown.
                - "NOT_COVERED": the stage's components can be read and none of them is about this transaction.
                - "UNKNOWN": only when the stage's components can't be read (named only by their type, with no
                  image or description), so nobody could tell what they cover.
@@ -355,14 +425,22 @@ public class GoalGapReviewService {
                component listed above, first name the feature it is about ("feature"), judged from its diagram
                image (when attached), its name and its notes or description. Then compare that feature with the
                General goal and every Specific objective:
-               - "ALIGNED": its feature is part of what the General goal or a Specific objective describes (the
-                 same feature in different words counts).
-               - "MISALIGNED": its feature is a different feature of the system that neither the General goal nor
-                 any Specific objective describes. Example: the goal is about continuity analysis, and the use
-                 case is about exporting reports. Being in the same system, or being loosely useful to the goal,
-                 does not make it aligned. A whole diagram that also shows this goal's feature is ALIGNED.
-               - "UNKNOWN": its name and text don't say which feature it is about.
-               A clearly named component about another feature is MISALIGNED, not UNKNOWN.
+               Judge against what the SMART goal is about as a whole (the General goal's subject: the records,
+               history, users and screens it deals with), not against the exact wording of each objective.
+               - "ALIGNED": its feature works on the same subject as this SMART goal: it shows, records, changes,
+                 compares or navigates the same records, history or screen, even under another name or from
+                 another angle. Examples: the goal tracks a problem's history in an "activity feed", and the use
+                 case views that problem's "evolution tree" of attempts → ALIGNED (same history, other name); a
+                 step that changes a status the goal logs → ALIGNED. A whole diagram that also shows this goal's
+                 feature is ALIGNED.
+               - "MISALIGNED": its feature has a different subject that this SMART goal doesn't deal with at all,
+                 so it would make no sense to build it for this goal. Example: the goal is about continuity
+                 analysis, and the use case is about user registration. Not being named in an objective is NOT
+                 enough: name the subject it is about and why that subject is outside this SMART goal.
+               - "UNKNOWN": its name and text don't say which feature it is about, or you are unsure.
+               When a component's link is AI-suggested, rate it MISALIGNED only if what the component shows
+               contradicts the matcher's reason, and say what. A component you list for any transaction in
+               step 1 is never MISALIGNED.
             3. CONTRADICTIONS. A SMART goal usually has several transactions, each with its own workflow, so its
                components are meant to show different things. Report a pair ONLY when both components show the SAME
                transaction and state facts that cannot both be true (e.g. one says a limit is 5 MB, the other 10 MB;
@@ -597,7 +675,8 @@ public class GoalGapReviewService {
     }
 
     /** The goal's own links: goal → component (Proposal → SRS, SRS → SDD/STD/SPMP) and SDD → code. */
-    private static List<String> links(GoalCluster cluster, List<StagedTraceMapping> chain) {
+    private static List<String> links(GoalCluster cluster, List<StagedTraceMapping> chain,
+            Map<Long, String> suggestionReasons) {
         Map<Long, TraceComponent> byId = new HashMap<>();
         cluster.componentsByDocType().values().forEach(list -> list.forEach(c -> byId.put(c.getId(), c)));
         Set<Long> goalIds = new HashSet<>(cluster.memberGoalIds());
@@ -607,13 +686,21 @@ public class GoalGapReviewService {
             if (target == null) continue;
             if (StagedMappingService.goalSourced(link)) {
                 // Proposal → SRS, and SRS → SDD / STD / SPMP, which are mapped per goal.
-                if (goalIds.contains(link.getSourceId())) lines.add("SMART Goal → " + code(target));
+                if (goalIds.contains(link.getSourceId())) lines.add("SMART Goal → " + code(target) + aiNote(link, suggestionReasons));
                 continue;
             }
             TraceComponent source = byId.get(link.getSourceId());
-            if (source != null) lines.add(code(source) + " → " + code(target));
+            if (source != null) lines.add(code(source) + " → " + code(target) + aiNote(link, suggestionReasons));
         }
         return lines.stream().distinct().toList();
+    }
+
+    /** " (AI-suggested: <reason>)" for a link made from an AI suggestion; empty otherwise. */
+    private static String aiNote(StagedTraceMapping link, Map<Long, String> suggestionReasons) {
+        if (link.getId() == null || !suggestionReasons.containsKey(link.getId())) return "";
+        String reason = suggestionReasons.get(link.getId());
+        return reason == null || reason.isEmpty() ? " (AI-suggested)"
+            : " (AI-suggested: <text>" + shorten(reason, 240) + "</text>)";
     }
 
     // ── Reply ───────────────────────────────────────────────────────────────
@@ -702,7 +789,11 @@ public class GoalGapReviewService {
             // A transaction the reply calls covered without naming a single SRS component is not covered.
             boolean coveredWithoutEvidence = "COVERED".equals(srs.status()) && shownBy.isEmpty()
                 && confidence(stages.path("SRS")) >= minConfidence;
-            if ((srs.notCovered() || coveredWithoutEvidence) && !cluster.components(DocType.SRS).isEmpty()) {
+            // No readable SRS component realizes the transaction, even if the reply was unsure (UNKNOWN or a
+            // low-confidence NOT_COVERED): nothing satisfies it, so it is a gap.
+            boolean nothingShowsIt = stages.has("SRS") && !srs.covered() && shownBy.isEmpty()
+                && cluster.components(DocType.SRS).stream().anyMatch(c -> !isGeneric(c));
+            if ((srs.notCovered() || coveredWithoutEvidence || nothingShowsIt) && !cluster.components(DocType.SRS).isEmpty()) {
                 result.add(new AiGap(GapCategory.MISSING_REQUIREMENT, Severity.HIGH, DocType.PROPOSAL, DocType.SRS,
                     List.of(marker), withReason(reached, "This SMART goal has no use case diagram for " + subject + ".",
                         srs.reason())));
@@ -801,11 +892,22 @@ public class GoalGapReviewService {
             if ("MISALIGNED".equalsIgnoreCase(node.path("alignment").asText("").trim())) misaligned.add(node);
         });
         root.path("unrelated").forEach(misaligned::add);
+        // Components the reply itself lists for one of the goal's transactions: calling one of them
+        // misaligned contradicts the reply, so that judgment is dropped.
+        Set<String> listedForTransaction = new HashSet<>();
+        for (JsonNode node : root.path("objectives")) {
+            node.path("stages").forEach(stage -> stage.path("components").forEach(v -> {
+                TraceComponent c = byCode.get(normalize(v.asText("")));
+                if (c != null) listedForTransaction.add(code(c));
+            }));
+        }
         for (JsonNode node : misaligned) {
-            if (confidence(node) < minConfidence) continue;
+            if (confidence(node) < minMisalignedConfidence) continue;
+            if (node.path("serves").isArray() && !node.path("serves").isEmpty()) continue;
             String ref = node.hasNonNull("code") ? node.path("code").asText("") : node.path("component").asText("");
             TraceComponent component = byCode.get(normalize(ref));
             if (component == null || isGeneric(component)) continue;
+            if (listedForTransaction.contains(code(component))) continue;
             DocType docType = component.getDocType();
             DocType from = docType == DocType.SRS ? DocType.PROPOSAL : TraceabilityClusterService.upstreamOf(docType);
             if (from == null) continue;

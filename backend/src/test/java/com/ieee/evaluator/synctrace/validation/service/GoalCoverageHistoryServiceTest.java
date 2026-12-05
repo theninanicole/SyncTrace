@@ -153,34 +153,36 @@ class GoalCoverageHistoryServiceTest {
 
     @Test
     void v2IsTheLatestAnalyzeRunAfterTheMappingChanged() {
-        // v1: 4 goals, SRS + SDD started, 6 of 8 cells covered but only 2 goals complete = 50 %.
+        // v1: 4 goals, SRS + SDD started, 6 of 8 goal-stage pairs covered = 75 %.
         matrix = List.of(srsSdd(1, true), srsSdd(2, true), srsSdd(3, false), srsSdd(4, false));
         GoalCoverageVersion v1 = service.record("TEAM-A", "run-1", AT);
         assertEquals(6, v1.getCoveredCells());
         assertEquals(8, v1.getTotalCells());
-        assertEquals(50.0, v1.coverage().pct());
+        assertEquals(75.0, v1.coverage().pct());
         assertEquals(MeasurableTargetsCalculator.PENDING_CORRECTION, service.correction("TEAM-A").state());
 
-        // The team fixes every SDD and runs Analyze again: that run is v2, 4 of 4 goals = 100 %.
+        // The team fixes every SDD and runs Analyze again: that run is v2, 8 of 8 pairs = 100 %.
         matrix = List.of(srsSdd(1, true), srsSdd(2, true), srsSdd(3, true), srsSdd(4, true));
         GoalCoverageVersion corrected = service.record("TEAM-A", "run-2", AT.plusSeconds(600));
         var correction = service.correction("TEAM-A");
         assertSame(corrected, correction.v2());
         assertEquals(1.0, correction.v2Ratio());
         assertEquals(4, corrected.getGoalsCompleteOnV1Stages());
+        assertEquals(8, corrected.getCoveredCellsOnV1Stages());
         assertEquals(100.0, correction.v2OnV1StagesPct());
 
-        // Also starting STD with 2 of 4 goals: the newest run replaces v2. Only 2 goals are complete
-        // in every stage = 50 % (10 of 12 cells); on v1's stages still 50 % → 100 %.
+        // Also starting STD with 2 of 4 goals: the newest run replaces v2. 10 of 12 pairs = 83.3 %;
+        // on v1's stages still 75 % → 100 %.
         matrix = List.of(withStd(srsSdd(1, true)), withStd(srsSdd(2, true)), srsSdd(3, true), srsSdd(4, true));
         GoalCoverageVersion withStd = service.record("TEAM-A", "run-3", AT.plusSeconds(1200));
         assertEquals(10, withStd.getCoveredCells());
         assertEquals(12, withStd.getTotalCells());
         assertEquals(4, withStd.getGoalsCompleteOnV1Stages());
+        assertEquals(8, withStd.getCoveredCellsOnV1Stages());
         correction = service.correction("TEAM-A");
         assertSame(withStd, correction.v2());
-        assertEquals(50.0, correction.v1Pct());
-        assertEquals(0.5, correction.v2Ratio());
+        assertEquals(75.0, correction.v1Pct());
+        assertEquals(10.0 / 12, correction.v2Ratio(), 1e-9);
         assertEquals(100.0, correction.v2OnV1StagesPct());
     }
 

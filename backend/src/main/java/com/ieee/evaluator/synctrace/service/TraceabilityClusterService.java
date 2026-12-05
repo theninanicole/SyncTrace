@@ -112,6 +112,55 @@ public class TraceabilityClusterService {
         return stageComplete(cluster, docType) && !unrealized.contains(docType);
     }
 
+    /**
+     * The goal's transactions, the unit SMART goal coverage counts: its Specific objectives, or
+     * the General goal itself when it has none. Same ids as the AI review's objective markers.
+     */
+    public static List<Long> objectiveIds(GoalCluster cluster) {
+        if (cluster.children().isEmpty()) return List.of(cluster.primary().getId());
+        return cluster.children().stream().map(SmartGoal::getId).toList();
+    }
+
+    /** Prefix of an objective-level AI finding's component reference: {@code objective:<goalId>[:KIND]}. */
+    public static final String OBJECTIVE_MARKER = "objective:";
+
+    /**
+     * How many of the goal's objectives are covered in a stage. None when the goal lacks a
+     * component the stage needs ({@link #stageComplete}) or its AI review didn't finish. Otherwise
+     * an objective is covered unless an open (not dismissed) AI gap in that stage names it; an
+     * objective with no use case at all in the SRS is uncovered in every stage, since nothing
+     * downstream can carry it. Gaps that name no objective (an unrelated component, a
+     * contradiction, broken continuity) fail the goal's status but don't count against coverage.
+     *
+     * @param openFindings the team's current findings, dismissed ones already left out
+     */
+    public static int objectivesCovered(GoalCluster cluster, DocType stage, Collection<ContinuityFinding> openFindings) {
+        if (!stageComplete(cluster, stage)) return 0;
+        List<Long> objectives = objectiveIds(cluster);
+        Set<Long> uncovered = new HashSet<>();
+        Set<Long> members = new HashSet<>(cluster.memberGoalIds());
+        for (ContinuityFinding finding : openFindings == null ? List.<ContinuityFinding>of() : openFindings) {
+            if (finding.getGoalId() == null || !members.contains(finding.getGoalId()) || finding.getCategory() == null) continue;
+            if (GapCategory.REVIEW_INCOMPLETE.equals(finding.getCategory())) return 0;
+            if (!GapCategory.AI.contains(finding.getCategory()) || finding.getComponents() == null) continue;
+            for (String ref : finding.getComponents().split(",")) {
+                ref = ref.trim();
+                if (!ref.startsWith(OBJECTIVE_MARKER)) continue;
+                String[] parts = ref.substring(OBJECTIVE_MARKER.length()).split(":");
+                Long id;
+                try {
+                    id = Long.valueOf(parts[0]);
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                boolean wholeObjectiveMissing = parts.length == 1 && finding.getDocTypeTo() == DocType.SRS
+                    && GapCategory.MISSING_REQUIREMENT.equals(finding.getCategory());
+                if (finding.getDocTypeTo() == stage || wholeObjectiveMissing) uncovered.add(id);
+            }
+        }
+        return (int) objectives.stream().filter(id -> !uncovered.contains(id)).count();
+    }
+
     /** The name students know a kind of component by ("use case diagram", "test case", ...); null when unknown. */
     public static String kindName(ArtifactKind kind) {
         if (kind == null) return null;

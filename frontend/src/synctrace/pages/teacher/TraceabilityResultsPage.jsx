@@ -77,7 +77,7 @@ function TraceabilityResultsPage({ onNavigate }) {
           <div className="tp-kpi__value">{coverageScored ? `${metrics.alignmentPercent}%` : '—'}</div>
           <div className="tp-kpi__label">Alignment</div>
           <div className="tp-kpi__subtitle">
-            {coverageScored ? 'Goals covered in every stage' : 'Run AI Analysis to score the current mapping'}
+            {coverageScored ? 'SMART goal coverage across reached stages' : 'Run AI Analysis to score the current mapping'}
           </div>
         </div>
         <div className="tp-kpi">
@@ -92,7 +92,7 @@ function TraceabilityResultsPage({ onNavigate }) {
         </div>
         <div className="tp-kpi">
           <div className="tp-kpi__value">{coverageScored ? metrics.missingCells : '—'}</div>
-          <div className="tp-kpi__label">Missing Cells</div>
+          <div className="tp-kpi__label">Gaps to Close</div>
           <div className="tp-kpi__subtitle">Required traceability gaps</div>
         </div>
         <div className="tp-kpi">

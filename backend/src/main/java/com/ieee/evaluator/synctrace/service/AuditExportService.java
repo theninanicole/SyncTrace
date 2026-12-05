@@ -209,7 +209,7 @@ public class AuditExportService {
         Map<Long, String> goalCodeByMemberId = new HashMap<>();
         List<MatrixRow> matrix = new ArrayList<>();
         Map<Long, MappedComponent> mappedComponents = new LinkedHashMap<>();
-        int fullyCovered = 0, partial = 0, unmapped = 0, missingCells = 0;
+        int fullyCovered = 0, partial = 0, unmapped = 0, missingCells = 0, totalPairs = 0;
         for (int i = 0; i < clusters.size(); i++) {
             GoalCluster cluster = clusters.get(i);
             String code = "G" + (i + 1);
@@ -217,16 +217,18 @@ public class AuditExportService {
             members.forEach(id -> goalCodeByMemberId.put(id, code));
 
             Map<String, List<ComponentRef>> cells = new LinkedHashMap<>();
-            Set<DocType> unrealized = TraceabilityClusterService.unrealizedStages(cluster, openFindings);
-            int coveredStages = 0;
+            int objectives = TraceabilityClusterService.objectiveIds(cluster).size();
+            int coveredPairs = 0;
             boolean mappedAny = false;
             for (Map.Entry<DocType, String> docType : DOC_TYPE_LABELS.entrySet()) {
                 List<ComponentRef> refs = cluster.components(docType.getKey()).stream().map(this::toRef).toList();
                 cells.put(docType.getValue(), refs);
                 if (activeStages.contains(docType.getKey())) {
                     if (!refs.isEmpty()) mappedAny = true;
-                    if (TraceabilityClusterService.stageCovered(cluster, docType.getKey(), unrealized)) coveredStages++;
-                    else missingCells++;
+                    int covered = TraceabilityClusterService.objectivesCovered(cluster, docType.getKey(), openFindings);
+                    coveredPairs += covered;
+                    totalPairs += objectives;
+                    missingCells += objectives - covered;
                 }
                 for (ComponentRef ref : refs) {
                     MappedComponent entry = mappedComponents.computeIfAbsent(ref.id(), ignored -> new MappedComponent(ref, new ArrayList<>()));
@@ -234,7 +236,7 @@ public class AuditExportService {
                 }
             }
             if (!mappedAny) unmapped++;
-            else if (coveredStages < activeStages.size()) partial++;
+            else if (coveredPairs < objectives * activeStages.size()) partial++;
             else fullyCovered++;
 
             List<String> issues = findings.stream()
@@ -282,10 +284,10 @@ public class AuditExportService {
         coverage.put("unmappedGoals", unmapped);
         coverage.put("missingCells", scored ? missingCells : null);
         coverage.put("mappedComponents", mappedComponents.size());
-        // Goal-based: goals fully covered in every reached stage ÷ all goals.
+        // Covered objective-stage pairs ÷ (objectives × reached stages), like T2.
         coverage.put("alignmentPercent", !scored ? null
-            : clusters.isEmpty() || activeStages.isEmpty() ? 0
-            : (int) Math.round(100.0 * fullyCovered / clusters.size()));
+            : totalPairs == 0 ? 0
+            : (int) Math.round(100.0 * (totalPairs - missingCells) / totalPairs));
 
         Map<String, Object> readiness;
         try {
@@ -477,7 +479,7 @@ public class AuditExportService {
         appendCsvRow(csv, "Fully covered goals", orDash(report.coverage().get("fullyCoveredGoals")));
         appendCsvRow(csv, "Partially covered goals", orDash(report.coverage().get("partialGoals")));
         appendCsvRow(csv, "Unmapped goals", report.coverage().get("unmappedGoals"));
-        appendCsvRow(csv, "Missing cells", orDash(report.coverage().get("missingCells")));
+        appendCsvRow(csv, "Gaps to close", orDash(report.coverage().get("missingCells")));
         appendCsvRow(csv, "Mapped components", report.coverage().get("mappedComponents"));
         appendCsvRow(csv, "Findings", report.findings().size());
         csv.append("\n");
@@ -577,7 +579,7 @@ public class AuditExportService {
         addSummaryCell(summary, "Fully covered goals", orDash(report.coverage().get("fullyCoveredGoals")), boldFont, textFont);
         addSummaryCell(summary, "Partially covered goals", orDash(report.coverage().get("partialGoals")), boldFont, textFont);
         addSummaryCell(summary, "Unmapped goals", report.coverage().get("unmappedGoals"), boldFont, textFont);
-        addSummaryCell(summary, "Missing cells", orDash(report.coverage().get("missingCells")), boldFont, textFont);
+        addSummaryCell(summary, "Gaps to close", orDash(report.coverage().get("missingCells")), boldFont, textFont);
         addSummaryCell(summary, "Mapped components", report.coverage().get("mappedComponents"), boldFont, textFont);
         addSummaryCell(summary, "Findings", report.findings().size(), boldFont, textFont);
         summary.completeRow();

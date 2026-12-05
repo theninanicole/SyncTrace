@@ -221,14 +221,15 @@ public final class MeasurableTargetsCalculator {
     // ── T2 ──────────────────────────────────────────────────────────────────
 
     /**
-     * Matrix cells of one team (or several pooled). Only the stages the team has started count:
-     * a stage (document column) is active once any goal row maps a component to it, matching
-     * the coverage shown on the Results page. A cell is covered only when the goal has every
-     * component that stage needs and those components realize the goal: no open (not dismissed)
-     * analysis gap in that stage ({@link TraceabilityClusterService#stageCovered}). So a goal is
-     * fully covered only when all its necessary components are mapped and realize it.
-     * Coverage is goal-based: fully covered goals ÷ goal rows, where a goal is fully covered when
-     * every active stage's cell is covered. The cell counts are kept for detail.
+     * SMART goal coverage of one team (or several pooled), counted per transaction: each
+     * goal's Specific objectives (or the General goal when it has none) in each stage the team
+     * has started. A stage is active once any goal row maps a component to it, matching the
+     * Results page. An objective is covered in a stage when the goal has every component that
+     * stage needs and no open (not dismissed) analysis gap there names the objective
+     * ({@link TraceabilityClusterService#objectivesCovered}). Coverage = covered objective-stage
+     * pairs ÷ (objectives × active stages), so a goal with gaps left still earns the
+     * transactions it does cover. {@code coveredCells}/{@code totalCells} hold those pair counts.
+     * A goal is fully covered when all its objectives are covered in every active stage.
      */
     public record GoalCoverage(int goals, int activeStages, int coveredCells, int totalCells,
             int fullyCoveredGoals, int partialGoals, int unmappedGoals) {
@@ -245,25 +246,28 @@ public final class MeasurableTargetsCalculator {
             // A team that hasn't started any stage has nothing to measure yet: it is left out
             // entirely (No data), and its goals don't count as unmapped in a pooled total.
             if (activeStages.isEmpty()) return NONE;
-            int covered = 0, full = 0, partial = 0, unmapped = 0;
+            int covered = 0, total = 0, full = 0, partial = 0, unmapped = 0;
             for (GoalCluster cluster : clusters) {
-                Set<DocType> unrealized = TraceabilityClusterService.unrealizedStages(cluster, openFindings);
-                int rowCovered = (int) activeStages.stream()
-                    .filter(stage -> TraceabilityClusterService.stageCovered(cluster, stage, unrealized)).count();
+                int objectives = TraceabilityClusterService.objectiveIds(cluster).size();
+                int rowCovered = 0;
+                for (DocType stage : activeStages) {
+                    rowCovered += TraceabilityClusterService.objectivesCovered(cluster, stage, openFindings);
+                }
+                int rowTotal = objectives * activeStages.size();
                 covered += rowCovered;
+                total += rowTotal;
                 // Unmapped: nothing mapped at all. Components that are incomplete or don't realize the goal are partial.
                 boolean mappedAny = activeStages.stream().anyMatch(stage -> !cluster.components(stage).isEmpty());
                 if (!mappedAny) unmapped++;
-                else if (rowCovered < activeStages.size()) partial++;
+                else if (rowCovered < rowTotal) partial++;
                 else full++;
             }
-            return new GoalCoverage(clusters.size(), activeStages.size(), covered,
-                clusters.size() * activeStages.size(), full, partial, unmapped);
+            return new GoalCoverage(clusters.size(), activeStages.size(), covered, total, full, partial, unmapped);
         }
 
-        /** Fully covered goals ÷ goals, percent; null with no stage started. */
+        /** Covered objective-stage pairs ÷ (objectives × active stages), percent; null with no stage started. */
         public Double pct() {
-            return totalCells == 0 || goals == 0 ? null : round1(100.0 * fullyCoveredGoals / goals);
+            return totalCells == 0 || goals == 0 ? null : round1(100.0 * coveredCells / totalCells);
         }
 
         public GoalCoverage plus(GoalCoverage other) {
@@ -273,16 +277,14 @@ public final class MeasurableTargetsCalculator {
                 unmappedGoals + other.unmappedGoals);
         }
 
-        /** Covered goals per started stage, in matrix order; what a version's label compares. */
+        /** Covered objectives per started stage, in matrix order; what a version's label compares. */
         public static Map<String, Integer> coveredByStage(List<GoalCluster> clusters, Set<DocType> activeStages,
                 Collection<ContinuityFinding> openFindings) {
-            Map<GoalCluster, Set<DocType>> unrealized = new HashMap<>();
-            clusters.forEach(c -> unrealized.put(c, TraceabilityClusterService.unrealizedStages(c, openFindings)));
             Map<String, Integer> byStage = new LinkedHashMap<>();
             for (DocType stage : DocType.values()) {
                 if (!activeStages.contains(stage)) continue;
-                byStage.put(stage.name(), (int) clusters.stream()
-                    .filter(c -> TraceabilityClusterService.stageCovered(c, stage, unrealized.get(c))).count());
+                byStage.put(stage.name(), clusters.stream()
+                    .mapToInt(c -> TraceabilityClusterService.objectivesCovered(c, stage, openFindings)).sum());
             }
             return byStage;
         }
@@ -304,28 +306,30 @@ public final class MeasurableTargetsCalculator {
         }
 
         /**
-         * v2 coverage: goals fully covered in every stage started in v2 ÷ goals, unrounded; null
+         * v2 coverage: covered objective-stage pairs ÷ (objectives × stages started in v2), unrounded; null
          * without a v2.
          */
         public Double v2Ratio() {
             return v2 == null || v2.getTotalCells() == 0 || v2.getGoals() == 0 ? null
-                : (double) v2.getFullyCoveredGoals() / v2.getGoals();
+                : (double) v2.getCoveredCells() / v2.getTotalCells();
         }
 
-        /** v1 coverage: goals fully covered in every stage started in v1 ÷ goals, percent. */
+        /** v1 coverage: covered objective-stage pairs ÷ (objectives × stages started in v1), percent. */
         public Double v1Pct() {
             return v1 == null || v1.getTotalCells() == 0 || v1.getGoals() == 0 ? null
-                : round1(100.0 * v1.getFullyCoveredGoals() / v1.getGoals());
+                : round1(100.0 * v1.getCoveredCells() / v1.getTotalCells());
         }
 
         /**
-         * v2 coverage counted on v1's stages only, so the v1 → v2 change is like for like: v2's goals
-         * fully covered in each of v1's stages ÷ v2's goals. Null for versions saved before this
+         * v2 coverage counted on v1's stages only, so the v1 → v2 change is like for like: v2's
+         * covered objective-stage pairs in v1's stages ÷ (v2's objectives × v1's stages). v2's
+         * objective count is its total pairs ÷ its stages. Null for versions saved before this
          * count was stored.
          */
         public Double v2OnV1StagesPct() {
-            if (v1 == null || v2 == null || v2.getGoalsCompleteOnV1Stages() == null || v2.getGoals() == 0) return null;
-            return round1(100.0 * v2.getGoalsCompleteOnV1Stages() / v2.getGoals());
+            if (v1 == null || v2 == null || v2.getCoveredCellsOnV1Stages() == null || v2.getActiveStages() == 0) return null;
+            int total = v2.getTotalCells() / v2.getActiveStages() * v1.getActiveStages();
+            return total == 0 ? null : round1(100.0 * v2.getCoveredCellsOnV1Stages() / total);
         }
     }
 

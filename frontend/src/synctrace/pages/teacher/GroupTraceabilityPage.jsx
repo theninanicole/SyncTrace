@@ -26,11 +26,7 @@ function GroupTraceabilityPage({ teamCode, onBack, onNavigate }) {
     loading,
     section,
     rows,
-    status,
     lastTraceability,
-    readinessScore,
-    readinessStatus,
-    findingCount,
     dismissedCount,
     aiIssues,
     analysisStatus,
@@ -62,14 +58,13 @@ function GroupTraceabilityPage({ teamCode, onBack, onNavigate }) {
         }
       />
 
-      <p className="tm-muted gtp-alignment">
-        Overall alignment: <strong>{status === 'ready' ? 'No Gaps Detected' : 'Gap Detected'}</strong>
-        {typeof readinessScore === 'number' && <> · Readiness <strong>{readinessScore}%</strong></>}
-        {readinessStatus && <> · Backend status <strong>{readinessStatus}</strong></>}
-        {typeof findingCount === 'number' && <> · Findings <strong>{findingCount}</strong></>}
-        {dismissedCount > 0 && <> · Dismissed <strong>{dismissedCount}</strong></>}
-        {lastTraceability && <> · Last reviewed {formatDate(lastTraceability)}</>}
-      </p>
+      {(dismissedCount > 0 || lastTraceability) && (
+        <p className="tm-muted gtp-alignment">
+          {dismissedCount > 0 && <>Dismissed <strong>{dismissedCount}</strong></>}
+          {dismissedCount > 0 && lastTraceability && ' · '}
+          {lastTraceability && <>Last reviewed {formatDate(lastTraceability)}</>}
+        </p>
+      )}
 
       <TraceabilityResults
         loading={loading}

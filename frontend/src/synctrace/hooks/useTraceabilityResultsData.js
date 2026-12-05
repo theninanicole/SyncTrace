@@ -15,6 +15,7 @@ import {
   calculateTraceabilityMetrics,
   isStageCovered,
   unrealizedStages,
+  objectiveIdsOf,
   groupGoalsIntoClusters,
   resolveActiveDocTypes,
 } from '../constants';
@@ -145,6 +146,9 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
         cells,
         // Stages whose components don't realize the goal, by the latest analysis.
         unrealizedStages: unrealizedStages(memberGoalIds, openFindings),
+        // What SMART goal coverage counts: the goal's transactions and their open gaps.
+        objectiveIds: objectiveIdsOf(cluster),
+        openFindings,
         aligned: validationIssues.length === 0,
         validationIssues,
         dismissedIssues,
@@ -230,6 +234,9 @@ export function useTraceabilityResultsData(teamCode, options = {}) {
     // Coverage needs the analysis to tell whether components realize their goals: only score it
     // once an analysis has run on the current mapping.
     coverageScored: analysisCurrent && Boolean(analysisStatus?.lastAnalyzedAt),
+    // Latest recorded mapping change, and whether the team has any analysis (current or not).
+    mappingActivity,
+    analyzed: Boolean(analysisStatus?.lastAnalyzedAt),
     summary,
     aiIssues,
     setAiFindings,

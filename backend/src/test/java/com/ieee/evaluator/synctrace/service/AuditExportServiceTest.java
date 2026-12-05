@@ -241,9 +241,10 @@ class AuditExportServiceTest {
     }
 
     @Test
-    void alignmentIsGoalBasedOnTheReachedStagesAndTheCurrentAnalysis() throws Exception {
-        // Only SRS is reached. G1 has every SRS component; G2 too, but an open AI gap says they
-        // don't realize it; G3 has only a use case. Only G1 is fully covered: 1 of 3 goals.
+    void alignmentCountsObjectivesOnTheReachedStagesAndTheCurrentAnalysis() throws Exception {
+        // Only SRS is reached, each goal is its own single objective. G1 has every SRS component;
+        // G2 too, but an open AI gap says its objective has no use case; G3 has only a use case.
+        // Only G1's objective is covered: 1 of 3.
         Map<DocType, List<TraceComponent>> complete1 = new EnumMap<>(DocType.class);
         complete1.put(DocType.SRS, List.of(
             component(10L, "UC-01", "UC-01", DocType.SRS, ArtifactKind.USE_CASE),
@@ -272,6 +273,7 @@ class AuditExportServiceTest {
         gap.setSeverity(ContinuityFinding.Severity.HIGH);
         gap.setDocTypeFrom(DocType.PROPOSAL);
         gap.setDocTypeTo(DocType.SRS);
+        gap.setComponents("objective:2");
         gap.setDescription("The SRS components don't cover this SMART goal's login requirement.");
         when(findingRepository.findByTeamCodeIgnoreCaseOrderByDetectedAtDescIdAsc(TEAM)).thenReturn(List.of(gap));
 
