@@ -269,8 +269,8 @@ class MeasurableTargetsCalculatorTest {
         assertEquals(1, coverage.partialGoals());
         assertEquals(1, coverage.unmappedGoals());
 
-        // Goal-based: only G1 is complete in both stages = 1 ÷ 3 (3 of 6 cells would be 50 %).
-        assertEquals(33.3, coverage.pct());
+        // 3 of 6 goal-stage pairs covered = 50 %, though only G1 is complete in both stages.
+        assertEquals(50.0, coverage.pct());
     }
 
     @Test
@@ -294,11 +294,59 @@ class MeasurableTargetsCalculatorTest {
 
     private static com.ieee.evaluator.synctrace.model.ContinuityFinding gap(long goalId, String category,
             com.ieee.evaluator.synctrace.model.TraceComponent.DocType to) {
+        return gap(goalId, category, to, "objective:" + goalId);
+    }
+
+    private static com.ieee.evaluator.synctrace.model.ContinuityFinding gap(long goalId, String category,
+            com.ieee.evaluator.synctrace.model.TraceComponent.DocType to, String components) {
         var finding = new com.ieee.evaluator.synctrace.model.ContinuityFinding();
         finding.setGoalId(goalId);
         finding.setCategory(category);
         finding.setDocTypeTo(to);
+        finding.setComponents(components);
         return finding;
+    }
+
+    /** A goal with Specific objectives {@code objectiveIds}, every required component in each stage. */
+    private static com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster withObjectives(
+            long goalId, List<Long> objectiveIds, com.ieee.evaluator.synctrace.model.TraceComponent.DocType... mapped) {
+        var base = row(goalId, mapped);
+        List<com.ieee.evaluator.synctrace.model.SmartGoal> children = objectiveIds.stream().map(id -> {
+            var child = new com.ieee.evaluator.synctrace.model.SmartGoal();
+            child.setId(id);
+            child.setParentGoalId(goalId);
+            return child;
+        }).toList();
+        return new com.ieee.evaluator.synctrace.service.TraceabilityClusterService.GoalCluster(
+            base.primary(), children, base.componentsByDocType());
+    }
+
+    @Test
+    void coverageCountsEachObjectiveInEachStage() {
+        var SRS = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SRS;
+        var SDD = com.ieee.evaluator.synctrace.model.TraceComponent.DocType.SDD;
+        // One goal, 3 objectives, SRS + SDD reached = 6 pairs.
+        var goal = withObjectives(1, List.of(11L, 12L, 13L), SRS, SDD);
+        var open = List.of(
+            gap(11, "MISSING_REQUIREMENT", SRS, "objective:11:WIREFRAME,UC-01"), // O1 lacks its own wireframe: SRS only
+            gap(12, "DOWNSTREAM_OMISSION", SDD, "objective:12,UC-02"),          // O2 isn't designed: SDD only
+            gap(1, "UNRELATED_COMPONENT", SDD, "SD-09"));                       // names no objective: not counted
+        var coverage = MeasurableTargetsCalculator.GoalCoverage.of(List.of(goal), java.util.EnumSet.of(SRS, SDD), open);
+        assertEquals(4, coverage.coveredCells());
+        assertEquals(6, coverage.totalCells());
+        assertEquals(66.7, coverage.pct());
+        assertEquals(1, coverage.partialGoals());
+
+        // An objective with no use case at all can't be carried downstream either.
+        var noUseCase = MeasurableTargetsCalculator.GoalCoverage.of(List.of(goal), java.util.EnumSet.of(SRS, SDD),
+            List.of(gap(13, "MISSING_REQUIREMENT", SRS, "objective:13")));
+        assertEquals(4, noUseCase.coveredCells());
+
+        // A goal missing a required kind covers none of its objectives in that stage.
+        var srsOnly = withObjectives(2, List.of(21L, 22L), SRS);
+        var missingDesign = MeasurableTargetsCalculator.GoalCoverage.of(List.of(srsOnly), java.util.EnumSet.of(SRS, SDD));
+        assertEquals(2, missingDesign.coveredCells());
+        assertEquals(4, missingDesign.totalCells());
     }
 
     @Test
@@ -308,14 +356,14 @@ class MeasurableTargetsCalculatorTest {
         var stages = java.util.EnumSet.of(SRS, SDD);
         var rows = List.of(row(1, SRS, SDD), row(2, SRS, SDD), row(3, SRS, SDD));
         var open = List.of(
-            gap(1, "UNRELATED_COMPONENT", SDD),        // G1: a mapped design is about another feature
-            gap(2, "DOWNSTREAM_OMISSION", SDD),        // G2: no design carries one of its transactions
+            gap(1, "UNRELATED_COMPONENT", SDD, "SD-09"), // G1: names no objective, so it fails status, not coverage
+            gap(2, "DOWNSTREAM_OMISSION", SDD),        // G2: no design carries its transaction
             gap(2, "MISSING_COMPONENT", SDD));         // rule gaps are judged by the kinds themselves
         var coverage = MeasurableTargetsCalculator.GoalCoverage.of(rows, stages, open);
-        assertEquals(4, coverage.coveredCells(), "G1 SRS, G2 SRS, G3 SRS + SDD");
-        assertEquals(1, coverage.fullyCoveredGoals());
-        assertEquals(2, coverage.partialGoals());
-        assertEquals(java.util.Map.of("SRS", 3, "SDD", 1),
+        assertEquals(5, coverage.coveredCells(), "G1 SRS + SDD, G2 SRS, G3 SRS + SDD");
+        assertEquals(2, coverage.fullyCoveredGoals());
+        assertEquals(1, coverage.partialGoals());
+        assertEquals(java.util.Map.of("SRS", 3, "SDD", 2),
             MeasurableTargetsCalculator.GoalCoverage.coveredByStage(rows, stages, open));
 
         // A goal whose AI review didn't finish can't be confirmed in any stage.
@@ -400,12 +448,12 @@ class MeasurableTargetsCalculatorTest {
 
     private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion v2(
             String team, int goals, int complete, String stages) {
-        return v2(team, goals, complete, complete, stages);
+        return v2(team, goals, complete, -1, stages);
     }
 
-    /** {@code completeOnV1Stages} = goals fully covered in every stage v1 had started. */
+    /** {@code coveredOnV1Stages} = covered goal-stage pairs in the stages v1 had started; -1 = all of v2's. */
     private static com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion v2(
-            String team, int goals, int complete, int completeOnV1Stages, String stages) {
+            String team, int goals, int complete, int coveredOnV1Stages, String stages) {
         var s = new com.ieee.evaluator.synctrace.validation.model.GoalCoverageVersion();
         s.setTeamId(team);
         s.setVersion(2);
@@ -416,7 +464,7 @@ class MeasurableTargetsCalculatorTest {
         s.setCoveredCells(byStage.values().stream().mapToInt(Integer::intValue).sum());
         s.setTotalCells(goals * byStage.size());
         s.setFullyCoveredGoals(complete);
-        s.setGoalsCompleteOnV1Stages(completeOnV1Stages);
+        s.setCoveredCellsOnV1Stages(coveredOnV1Stages < 0 ? s.getCoveredCells() : coveredOnV1Stages);
         s.setStageCoverage(stages);
         s.setCreatedAt(T0.plusSeconds(3600));
         return s;
@@ -430,23 +478,23 @@ class MeasurableTargetsCalculatorTest {
     @Test
     void theWorkedExampleComparesV1AndV2OnV1sStages() {
         // 4 goals; v1 has SRS and SDD started, all 4 covered in SRS but only 2 in SDD:
-        // 2 of 4 goals complete = 50 % (6 of 8 cells would have been 75 %).
+        // 6 of 8 goal-stage pairs = 75 % (only 2 of 4 goals are complete).
         var first = v1("TEAM-A", 4, 2, "SRS=4;SDD=2");
         var corrected = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", first, v2("TEAM-A", 4, 4, "SRS=4;SDD=4"));
-        assertEquals(50.0, corrected.v1Pct());
+        assertEquals(75.0, corrected.v1Pct());
         assertEquals(1.0, corrected.v2Ratio());
         assertEquals(100.0, corrected.v2OnV1StagesPct());
 
-        // The same team also starts STD in v2 with 2 of 4 covered: only 2 goals are complete = 50 %
-        // (10 of 12 cells would have been 83.3 %).
-        var withStd = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", first, v2("TEAM-A", 4, 2, 4, "SRS=4;SDD=4;STD=2"));
+        // The same team also starts STD in v2 with 2 of 4 covered: 10 of 12 pairs = 83.3 %
+        // (only 2 goals are complete in every stage); on v1's stages 8 of 8.
+        var withStd = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", first, v2("TEAM-A", 4, 2, 8, "SRS=4;SDD=4;STD=2"));
         TargetSummary t2 = calculator.goalCoverage(List.of(withStd), false);
-        assertEquals(50.0, t2.getValuePct());
+        assertEquals(83.3, t2.getValuePct());
         assertEquals(Boolean.FALSE, t2.getTargetMet());
         var row = (java.util.Map<?, ?>) ((List<?>) t2.getDetails().get("teams")).get(0);
         assertEquals(3, row.get("activeStages"));
         assertEquals(2, row.get("fullyCoveredGoals"));
-        assertEquals(50.0, row.get("v1Pct"));
+        assertEquals(75.0, row.get("v1Pct"));
         assertEquals(100.0, row.get("v2OnV1StagesPct"), "the v1 → v2 line compares v1's stages only");
     }
 
@@ -469,19 +517,23 @@ class MeasurableTargetsCalculatorTest {
     }
 
     @Test
-    void aGoalCountsOnlyWhenCompleteInEveryStageStarted() {
-        // 4 goals with SRS, SDD and STD started; G4 is missing STD.
-        // 3 of 4 goals complete = 75 %, although 11 of 12 cells are covered.
+    void aGoalWithAGapLeftStillCountsTheStagesItCovers() {
+        // 4 goals with SRS, SDD and STD started; G4 is missing STD: 11 of 12 pairs = 91.7 %.
         var team = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", v1("TEAM-A", 4, 0, "SRS=1"),
             v2("TEAM-A", 4, 3, "SRS=4;SDD=4;STD=3"));
-        assertEquals(0.75, team.v2Ratio());
-        assertEquals(Boolean.FALSE, calculator.goalCoverage(List.of(team), false).getTargetMet());
+        assertEquals(11.0 / 12, team.v2Ratio(), 1e-9);
+        assertEquals(Boolean.TRUE, calculator.goalCoverage(List.of(team), false).getTargetMet());
+
+        // A single goal with one stage left out of two is 50 %, not 0 %.
+        var single = new MeasurableTargetsCalculator.TeamCorrection("TEAM-B", v1("TEAM-B", 1, 0, "SRS=0"),
+            v2("TEAM-B", 1, 0, "SRS=1;SDD=0"));
+        assertEquals(50.0, calculator.goalCoverage(List.of(single), false).getValuePct());
     }
 
     @Test
     void anOlderVersionWithoutTheV1StageCountShowsNoComparison() {
         var older = v2("TEAM-A", 4, 4, "SRS=4");
-        older.setGoalsCompleteOnV1Stages(null);
+        older.setCoveredCellsOnV1Stages(null);
         var team = new MeasurableTargetsCalculator.TeamCorrection("TEAM-A", v1("TEAM-A", 4, 2, "SRS=2"), older);
         assertNull(team.v2OnV1StagesPct());
         assertEquals(1.0, team.v2Ratio(), "the score itself doesn't need it");

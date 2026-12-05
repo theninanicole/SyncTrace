@@ -79,6 +79,13 @@ public class GoalCoverageVersion {
     @Column(name = "goals_complete_on_v1_stages")
     private Integer goalsCompleteOnV1Stages;
 
+    /**
+     * Covered goal-stage pairs in the stages the team's v1 had started, so a later version's
+     * coverage can be compared with v1 like for like. Null on versions saved before it was stored.
+     */
+    @Column(name = "covered_cells_on_v1_stages")
+    private Integer coveredCellsOnV1Stages;
+
     /** INITIAL, IMPROVED, SAME or WORSENED, against the previous version. */
     @Column(nullable = false, length = 10)
     private String status;
@@ -91,7 +98,7 @@ public class GoalCoverageVersion {
             fullyCoveredGoals, partialGoals, unmappedGoals);
     }
 
-    /** Goal-based coverage: goals fully covered in every started stage ÷ goals, percent. */
+    /** Coverage: covered goal-stage pairs ÷ (goals × started stages), percent. */
     public Double coveragePct() {
         return coverage().pct();
     }

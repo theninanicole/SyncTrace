@@ -265,28 +265,81 @@ export function isStageCovered(row, docType) {
   return isStageComplete(row.cells?.[docType], docType) && !row.unrealizedStages?.has(docType);
 }
 
+/**
+ * A goal's transactions, the unit SMART goal coverage counts: its Specific objectives, or the
+ * General goal itself when it has none. Same as TraceabilityClusterService.objectiveIds.
+ */
+export function objectiveIdsOf(cluster) {
+  return cluster.children?.length ? cluster.children.map((child) => child.id) : [cluster.primary.id];
+}
+
+/**
+ * How many of a goal's objectives are covered in a stage. None when the goal lacks a required
+ * component there or its AI review didn't finish. Otherwise an objective is covered unless an
+ * open (not dismissed) AI gap in that stage names it ("objective:<id>" in its components); an
+ * objective with no use case at all in the SRS is uncovered in every stage. Gaps naming no
+ * objective fail the goal's status but don't count against coverage.
+ * Same rule as TraceabilityClusterService.objectivesCovered.
+ *
+ * @param row needs cells, objectiveIds and openFindings (the goal's findings, dismissed left out)
+ */
+export function objectivesCovered(row, docType) {
+  if (!isStageComplete(row.cells?.[docType], docType)) return 0;
+  const findings = row.openFindings || [];
+  if (findings.some((f) => f.category === 'REVIEW_INCOMPLETE')) return 0;
+  const uncovered = new Set();
+  findings.forEach((finding) => {
+    if (!REALIZATION_GAP_CATEGORIES.has(finding.category) || !finding.components) return;
+    finding.components.split(',').forEach((raw) => {
+      const ref = raw.trim();
+      if (!ref.startsWith('objective:')) return;
+      const parts = ref.slice('objective:'.length).split(':');
+      const wholeObjectiveMissing = parts.length === 1 && finding.docTypeTo === 'SRS'
+        && finding.category === 'MISSING_REQUIREMENT';
+      if (finding.docTypeTo === docType || wholeObjectiveMissing) uncovered.add(String(parts[0]));
+    });
+  });
+  return (row.objectiveIds || []).filter((id) => !uncovered.has(String(id))).length;
+}
+
+/** Covered and total objective-stage pairs of the rows, over the active stages. */
+export function objectiveCoverage(rows, activeDocTypes) {
+  let covered = 0;
+  let total = 0;
+  rows.forEach((row) => {
+    activeDocTypes.forEach((docType) => {
+      covered += objectivesCovered(row, docType);
+      total += (row.objectiveIds || []).length;
+    });
+  });
+  return { covered, total };
+}
+
 export function calculateTraceabilityMetrics(rows, activeDocTypes) {
   let missingCells = 0;
+  let totalPairs = 0;
   let unmappedGoals = 0;
   let partialGoals = 0;
   let fullyCoveredGoals = 0;
 
   rows.forEach((row) => {
-    const coveredTypes = activeDocTypes.filter(
-      (docType) => isStageCovered(row, docType),
-    ).length;
-    missingCells += activeDocTypes.length - coveredTypes;
+    const objectives = (row.objectiveIds || []).length;
+    let covered = 0;
+    activeDocTypes.forEach((docType) => { covered += objectivesCovered(row, docType); });
+    const rowTotal = objectives * activeDocTypes.length;
+    totalPairs += rowTotal;
+    missingCells += rowTotal - covered;
 
     // Unmapped: nothing mapped at all. A goal with components but missing a required kind is partial.
     const mappedAny = activeDocTypes.some((docType) => (row.cells[docType] || []).length > 0);
     if (!mappedAny) unmappedGoals++;
-    else if (coveredTypes < activeDocTypes.length) partialGoals++;
+    else if (covered < rowTotal) partialGoals++;
     else fullyCoveredGoals++;
   });
 
-  // Goal-based, like T2: a goal counts only when it is covered in every active stage.
-  const alignmentPercent = rows.length > 0 && activeDocTypes.length > 0
-    ? Math.round((fullyCoveredGoals / rows.length) * 100)
+  // Like T2: covered objective-stage pairs ÷ (objectives × active stages), so each transaction counts.
+  const alignmentPercent = totalPairs > 0
+    ? Math.round(((totalPairs - missingCells) / totalPairs) * 100)
     : 0;
 
   return {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchClassRoster } from '../../services/dashboardService';
 import { useTraceabilityResultsData } from './useTraceabilityResultsData';
 import { groupStatus } from './useGroupOverview';
-import { isStageCovered } from '../constants';
+import { objectiveCoverage } from '../constants';
 
 function mapBackendStatus(status) {
   switch (status) {
@@ -33,6 +33,8 @@ export function useGroupTraceability(teamCode, showToast) {
     activeDocTypes,
     aiIssues,
     analysisStatus,
+    mappingActivity,
+    analyzed,
     summary,
     refresh,
     reviewIssue,
@@ -54,10 +56,10 @@ export function useGroupTraceability(teamCode, showToast) {
   }, [teamCode]);
 
   const derived = useMemo(() => {
-    let coveredCount = 0;
     let lastTraceability = null;
+    // SMART goal coverage: covered objective-stage pairs ÷ (objectives × active stages).
+    const { covered: coveredCount, total: totalCells } = objectiveCoverage(rows, activeDocTypes);
     rows.forEach((row) => {
-      coveredCount += activeDocTypes.filter((dt) => isStageCovered(row, dt)).length;
       activeDocTypes.forEach((dt) => (row.cells[dt] || []).forEach((component) => {
         const updatedAt = component.mappingCreatedAt || component.createdAt;
         if (updatedAt && (!lastTraceability || new Date(updatedAt) > new Date(lastTraceability))) {
@@ -65,10 +67,12 @@ export function useGroupTraceability(teamCode, showToast) {
         }
       }));
     });
-    const totalCells = rows.length * activeDocTypes.length;
     const percent = totalCells > 0 ? Math.round((coveredCount / totalCells) * 100) : 0;
-    return { coveredCount, totalCells, percent, lastTraceability };
-  }, [activeDocTypes, rows]);
+    // Same rule as the Overview: the latest recorded mapping change; mapping timestamps stand in
+    // only for a team with an analysis; a team with neither shows no date.
+    const updatedAt = mappingActivity?.performedAt || (analyzed ? lastTraceability : null);
+    return { coveredCount, totalCells, percent, lastTraceability: updatedAt };
+  }, [activeDocTypes, rows, mappingActivity, analyzed]);
 
   const reload = useCallback(() => refresh(), [refresh]);
 

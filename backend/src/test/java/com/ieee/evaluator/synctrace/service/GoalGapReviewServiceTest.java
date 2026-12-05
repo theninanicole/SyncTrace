@@ -203,6 +203,26 @@ class GoalGapReviewServiceTest {
     }
 
     @Test
+    void transactionNoReadableComponentShowsIsAGapEvenWhenTheReplyIsUnsure() throws Exception {
+        when(ai.complete(anyString())).thenReturn("""
+            {"objectives":[{"id":"O1","stages":{"SRS":{"status":"UNKNOWN","components":[],"confidence":0.5,"reason":"UC-09 only covers the upload."}}}]}""");
+
+        var gaps = service.review("TEAM", List.of(g1), reachedSrsSdd, null).gapsByGoal().get(1L);
+
+        assertEquals(1, gaps.size(), gaps.toString());
+        assertEquals(GapCategory.MISSING_REQUIREMENT, gaps.get(0).category());
+        assertEquals(List.of("objective:2"), gaps.get(0).components());
+    }
+
+    @Test
+    void promptSaysReviewingATransactionsResultDoesNotRealizeIt() {
+        String prompt = service.prompt(g1, reachedSrsSdd, List.of());
+
+        assertTrue(prompt.contains("only\n                 uses, reviews, edits, approves or displays the RESULT")
+            || prompt.contains("RESULT of that transaction afterwards does"), prompt);
+    }
+
+    @Test
     void promptListsTheSpecificObjectivesAndOnlyReachedStages() {
         String prompt = service.prompt(g1, reachedSrsSdd, stagedRepository.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc("TEAM"));
 
@@ -227,7 +247,7 @@ class GoalGapReviewServiceTest {
     void aMisalignedComponentIsFlagged() throws Exception {
         when(ai.complete(anyString())).thenReturn("""
             {"objectives":[{"id":"O1","stages":{"SRS":{"status":"COVERED","components":["UC-09"],"confidence":0.9,"reason":"ok"},
-                                                "SDD":{"status":"COVERED","components":["SD-09"],"confidence":0.9,"reason":"ok"}}}],
+                                                "SDD":{"status":"UNKNOWN","components":[],"confidence":0.9,"reason":"ok"}}}],
              "components":[
                {"code":"UC-09","alignment":"ALIGNED","serves":["O1"],"confidence":0.9,"reason":"ok"},
                {"code":"SD-09","alignment":"MISALIGNED","serves":[],"confidence":0.9,"reason":"SD-09 designs grade publishing, not submission."}],
@@ -240,6 +260,58 @@ class GoalGapReviewServiceTest {
         assertEquals(List.of("SD-09"), gaps.get(0).components());
         assertEquals(DocType.SDD, gaps.get(0).to());
         assertTrue(gaps.get(0).description().contains("grade publishing"), gaps.get(0).description());
+    }
+
+    private List<AiGap> misalignedSd09(String sddComponents, double confidence) throws Exception {
+        when(ai.complete(anyString())).thenReturn("""
+            {"objectives":[{"id":"O1","stages":{"SRS":{"status":"COVERED","components":["UC-09"],"confidence":0.9,"reason":"ok"},
+                                                "SDD":{"status":"UNKNOWN","components":%s,"confidence":0.9,"reason":"ok"}}}],
+             "components":[
+               {"code":"UC-09","alignment":"ALIGNED","serves":["O1"],"confidence":0.9,"reason":"ok"},
+               {"code":"SD-09","alignment":"MISALIGNED","serves":[],"confidence":%s,"reason":"SD-09 is about another feature."}],
+             "contradictions":[]}""".formatted(sddComponents, confidence));
+        return service.review("TEAM", List.of(g1), reachedSrsSdd, null).gapsByGoal().get(1L).stream()
+            .filter(g -> g.category() == GapCategory.UNRELATED_COMPONENT).toList();
+    }
+
+    @Test
+    void aComponentListedForATransactionIsNeverMisaligned() throws Exception {
+        assertTrue(misalignedSd09("[\"SD-09\"]", 0.95).isEmpty(), "the reply contradicts itself");
+    }
+
+    @Test
+    void misalignmentNeedsAHigherConfidence() throws Exception {
+        assertTrue(misalignedSd09("[]", 0.75).isEmpty(), "0.75 passes the other findings' bar, not this one");
+        assertEquals(1, misalignedSd09("[]", 0.85).size());
+    }
+
+    @Test
+    void anAiSuggestedLinkShowsTheMatchersReason() {
+        StagedTraceMapping link = new StagedTraceMapping();
+        link.setId(7L);
+        link.setStage("SRS_SDD");
+        link.setSourceId(1L);
+        link.setSourceKind("GOAL");
+        link.setTargetId(20L);
+        link.setOrigin(StagedTraceMapping.Origin.AI_ACCEPTED);
+        var suggestion = new com.ieee.evaluator.synctrace.model.MappingSuggestion();
+        suggestion.setStage("SRS_SDD");
+        suggestion.setSourceId(1L);
+        suggestion.setTargetComponentId(20L);
+        suggestion.setStatus(com.ieee.evaluator.synctrace.model.MappingSuggestion.Status.ACCEPTED);
+        suggestion.setReason("The sequence shows the submission upload the goal describes.");
+        var suggestions = mock(com.ieee.evaluator.synctrace.repository.MappingSuggestionRepository.class);
+        when(suggestions.findByTeamCodeIgnoreCaseOrderByCreatedAtAscIdAsc("TEAM")).thenReturn(List.of(suggestion));
+        service.setSuggestionRepository(suggestions);
+
+        var reasons = service.suggestionReasons("TEAM", List.of(link));
+        assertEquals(Map.of(7L, "The sequence shows the submission upload the goal describes."), reasons);
+        String prompt = service.prompt(g1, reachedSrsSdd, List.of(link), reasons);
+        assertTrue(prompt.contains("SMART Goal → SD-09 (AI-suggested: <text>The sequence shows the submission upload"), prompt);
+
+        // A link the students made by hand has no note.
+        link.setOrigin(StagedTraceMapping.Origin.MANUAL);
+        assertTrue(service.suggestionReasons("TEAM", List.of(link)).isEmpty());
     }
 
     @Test

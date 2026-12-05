@@ -402,6 +402,11 @@
   color: #ef4444;
 }
 
+.status-chip--neutral {
+  background: color-mix(in srgb, #64748b 16%, transparent);
+  color: #64748b;
+}
+
 .settings-actions {
   margin-bottom: 0.9rem;
   display: flex;

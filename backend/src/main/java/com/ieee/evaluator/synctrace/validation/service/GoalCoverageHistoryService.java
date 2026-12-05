@@ -93,8 +93,9 @@ public class GoalCoverageHistoryService {
         version.setFullyCoveredGoals(coverage.fullyCoveredGoals());
         version.setPartialGoals(coverage.partialGoals());
         version.setUnmappedGoals(coverage.unmappedGoals());
-        version.setGoalsCompleteOnV1Stages(first == null ? coverage.fullyCoveredGoals()
-            : GoalCoverage.of(clusters, v1Stages(first), openFindings).fullyCoveredGoals());
+        GoalCoverage onV1Stages = first == null ? coverage : GoalCoverage.of(clusters, v1Stages(first), openFindings);
+        version.setGoalsCompleteOnV1Stages(onV1Stages.fullyCoveredGoals());
+        version.setCoveredCellsOnV1Stages(onV1Stages.coveredCells());
         version.setStageCoverage(GoalCoverageVersion.formatStages(byStage));
         version.setMappingHash(mappingHash(clusters));
         version.setStatus(GoalCoverageVersion.label(previous == null ? null : previous.stageCoverageMap(), byStage));

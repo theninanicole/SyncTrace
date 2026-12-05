@@ -110,8 +110,12 @@ function OverviewPage({ onOpenGroup }) {
             const meta = STATUS_META[g.status];
             return (
               <button type="button" className="ov-goal-card" key={g.teamCode} onClick={() => onOpenGroup?.(g.teamCode)}>
-                <div className={`ov-ring ov-ring--${g.status}`} style={{ '--pct': g.percent }}>
-                  <span className="ov-ring__value">{g.percent}%</span>
+                <div
+                  className={`ov-ring ov-ring--${g.status}`}
+                  style={{ '--pct': g.percent ?? 0 }}
+                  title={g.percent === null ? 'Run AI Analysis to score the current mapping' : 'SMART goal coverage across reached stages'}
+                >
+                  <span className="ov-ring__value">{g.percent === null ? '—' : `${g.percent}%`}</span>
                 </div>
 
                 <div className="ov-goal-card__body">
@@ -121,7 +125,6 @@ function OverviewPage({ onOpenGroup }) {
                   </div>
                   <div className="ov-goal-card__meta">
                     <span className={`status-chip ${meta.chip}`}>{meta.label}</span>
-                    <span className="ov-goal-card__date">Readiness {g.readinessScore ?? g.percent}%</span>
                     {typeof g.findingCount === 'number' && (
                       <span className="ov-goal-card__date">{g.findingCount} finding{g.findingCount === 1 ? '' : 's'}</span>
                     )}
